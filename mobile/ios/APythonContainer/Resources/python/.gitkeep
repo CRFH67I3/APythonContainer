@@ -1,0 +1,6 @@
+# 此目录由构建脚本填充
+#
+# `mobile/ios/scripts/sync-core.sh` 会把 CPython 标准库铺到这里的
+# `lib/python3.13/`，作为解释器的 PYTHONHOME（getpath 只认 prefix/lib/pythonX.Y
+# 这个形状，平铺在本目录下会 import 失败）。
+# 目录本身必须存在，否则 XcodeGen 生成工程时找不到这个「文件夹引用」。

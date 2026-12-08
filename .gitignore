@@ -1,0 +1,70 @@
+# 本仓库只是容器：账号、用量、面板等运行时数据全部由「导入的网关项目」
+# 写在 App 沙盒里，仓库不产生也不跟踪任何业务数据。
+
+# 本机跑过的网关实例可能留下运行时数据；它们属于导入的网关，不属于容器仓库。
+# 保留在磁盘上（可能是有用的历史），只是不入库。
+accounts/
+usage/
+catalog/
+logs/
+media/
+
+# 压缩包（导入包、iOS 构建时下载的外部网关核心 ZIP）
+*.zip
+
+# 测试套件输出（tests/run_all.py --logs 落盘的每个套件完整输出）
+suite-logs/
+
+# 项目隔离测试环境
+.venv/
+.playwright-browsers/
+.test-artifacts/
+.pytest_cache/
+
+# Python 编译缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.codebuddy/
+.workbuddy/
+
+# ---- 移动端（iOS / Android）----
+# Android 是纯容器：APK 只带 CPython 运行时 + 薄运行时，网关源码由导入 ZIP 提供。
+# 这条规则留着当绊线：谁要是又把核心拷回来，至少不会入库
+# （tests/_test_android_container_purity.py 会直接判红）。
+mobile/android/app/src/main/assets/core/
+# 容器已回退为纯 Python 托管：这条规则留当绊线，防止旧构建脚本把
+# libgateway.so 又生成出来（tests/_test_android_container_purity.py 会判红）。
+mobile/android/app/src/main/jniLibs/
+# iOS 侧同理：Go 的 c-archive 静态库与头文件是旧架构的遗留，不该再出现。
+mobile/ios/OneGateway/GoGateway/*.a
+mobile/ios/OneGateway/GoGateway/*.h
+# iOS 包内资源：app/ 是构建时从外部 ZIP 注入的网关核心 + 容器桥接层，
+# python/ 是 CPython 标准库，均由 scripts/sync-core.sh 生成，不入库。
+mobile/ios/OneGateway/Resources/app/*
+!mobile/ios/OneGateway/Resources/app/.gitkeep
+mobile/ios/OneGateway/Resources/python/*
+!mobile/ios/OneGateway/Resources/python/.gitkeep
+# Android 构建输出与本地 SDK 配置
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+# iOS 构建输出、生成的工程与下载的 Python 运行时（均由 CI 重建）
+mobile/ios/build/
+mobile/ios/Vendor/
+mobile/ios/*.xcodeproj/
+mobile/ios/*.ipa
+
+# 签名材料：keystore 与口令一律不进仓库（CI 走 Secrets）
+*.keystore
+*.jks
+*.b64
+.signing/

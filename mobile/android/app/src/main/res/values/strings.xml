@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">APythonContainer</string>
+    <string name="menu_more">更多</string>
+
+    <!-- 状态栏 -->
+    <string name="status_running">运行中 · 127.0.0.1:%1$d · 账号 %2$d/%3$d</string>
+    <string name="status_starting">正在启动网关…</string>
+    <string name="status_stopped">网关已停止</string>
+    <string name="status_no_project">尚未导入网关项目</string>
+    <string name="status_importing">正在安装网关项目…</string>
+    <string name="status_updating">正在更新网关项目…</string>
+    <string name="status_failed">启动失败：%1$s</string>
+    <string name="overlay_idle">网关当前没有运行。\n启动后这里会显示与电脑版一致的管理面板。</string>
+    <string name="overlay_starting">正在启动，首次会初始化账号池与模型目录…</string>
+    <string name="overlay_failed">面板加载失败：%1$s</string>
+    <string name="overlay_start_failed">网关没能启动：\n\n%1$s</string>
+    <string name="overlay_action">启动网关</string>
+    <string name="overlay_no_project">这个 App 只是运行环境，本身不带网关。\n\n点下面的「自动更新」会直接联网下载仓库最新代码并装上；也可以到 GitHub 仓库点 Code → Download ZIP，再用「手动更新」挑中它。两条路都不需要凭证。</string>
+    <string name="overlay_import_project">手动更新（选择压缩包）</string>
+    <string name="overlay_auto_import">自动更新（联网下载）</string>
+
+    <!-- 自动导入（下载仓库最新 ZIP）：首装的「自动导入」与菜单里的「更新」共用 -->
+    <string name="auto_import_running">导入中…</string>
+    <string name="auto_import_connecting">正在连接下载地址…（第 %1$d/%2$d 个）</string>
+    <string name="auto_import_progress">正在下载网关项目…%1$d%%（%2$s）</string>
+    <string name="auto_import_progress_unknown">正在下载网关项目…（已下载 %1$s）</string>
+    <string name="auto_import_installing">下载完成，正在解压…</string>
+    <string name="auto_import_ok">已导入版本 %1$s，正在重新加载网关…</string>
+    <string name="auto_import_failed">自动导入失败：%1$s</string>
+
+    <!-- 更新（菜单里的「更新网关项目」：同一套下载流程，只是文案不同） -->
+    <string name="update_running">更新中…</string>
+    <string name="update_downloading">正在下载最新版本…%1$d%%（%2$s）</string>
+    <string name="update_installing">下载完成，正在更新…</string>
+    <string name="update_ok">已更新到版本 %1$s（%2$d 个文件），正在重新加载网关…</string>
+    <string name="update_failed">更新失败：%1$s</string>
+
+    <!-- 通知 -->
+    <string name="notif_title">APythonContainer</string>
+    <string name="notif_channel">网关运行状态</string>
+    <string name="notif_channel_desc">常驻通知，用于保持网关在后台可用</string>
+    <string name="notif_starting">正在启动…</string>
+    <string name="notif_running">监听 127.0.0.1:%1$d</string>
+    <string name="notif_accounts">可用账号 %1$d/%2$d</string>
+    <string name="notif_failed">启动失败</string>
+    <string name="notif_no_project_title">尚未导入网关项目</string>
+    <string name="notif_no_project">打开 App，用「手动更新」选中从 GitHub 下载的仓库压缩包后再启动</string>
+    <string name="action_stop">停止</string>
+
+    <!-- 菜单 -->
+    <string name="menu_exit">退出</string>
+    <string name="menu_restart">重启网关</string>
+    <string name="menu_settings">端口设置</string>
+    <!-- 两个入口做的是同一件事（换一份网关代码），区别只在源码从哪来：
+         手动 = 你手上有一个 ZIP；自动 = 联网下仓库 main。都不需要任何凭证。 -->
+    <string name="menu_project_import">手动更新</string>
+    <string name="menu_project_update">自动更新</string>
+    <string name="menu_copy">复制 API 地址</string>
+    <!-- 用系统浏览器（或默认浏览器 App）打开网关面板地址 -->
+    <string name="menu_open_browser">在浏览器中打开</string>
+    <string name="toast_no_browser">没有可用的浏览器，无法打开 %1$s</string>
+    <string name="menu_log">查看启动日志</string>
+    <!-- 跳系统应用详情页：自启动、省电策略、通知都在这儿手动开 -->
+    <string name="menu_keepalive">后台保活设置</string>
+    <string name="menu_about">关于与项目信息</string>
+
+    <!-- 网关项目（容器模式） -->
+    <string name="project_installing">正在解压项目…</string>
+    <string name="project_import_ok">已安装版本 %1$s（%2$d 个文件），正在启动网关…</string>
+    <string name="project_import_failed">安装失败：%1$s</string>
+    <string name="project_none_hint">还没有网关项目。\n\n手动更新：到 GitHub 仓库点 Code → Download ZIP，再在菜单里选「手动更新」挑中这个包。\n自动更新：菜单里选「自动更新」，联网直接下最新版。\n\n两条路只需要一个 ZIP 或一次联网，不需要凭证，也不用先导入任何东西。</string>
+    <string name="project_version">网关版本：%1$s</string>
+    <string name="project_imported">更新时间：%1$s</string>
+    <string name="project_path">项目目录：%1$s</string>
+    <string name="project_panel">面板文件：%1$s</string>
+    <string name="project_data">数据目录：%1$s</string>
+
+    <string name="toast_restarting">正在重启…</string>
+    <string name="toast_exited">已退出，网关已停止</string>
+    <string name="toast_copied">已复制：%1$s</string>
+
+    <!-- 设置 -->
+    <string name="settings_port">监听端口（客户端填这个端口）</string>
+    <string name="settings_lan">允许局域网访问（自动生成 API Key）</string>
+    <string name="settings_autostart">打开 App 时自动启动网关</string>
+    <string name="settings_port_hop">端口被占用时自动顺延（+1 递增，最多 10 个）</string>
+    <string name="settings_hint">修改端口或局域网开关会重启网关；切换接入方式后会重新加载面板。面板默认密码 admin，登录后请立即修改；账号登录、配额与模型配置都在面板里完成，与电脑版完全一致。</string>
+    <string name="settings_bad_port">端口需在 1024–65535 之间</string>
+
+    <!-- 远程接入（可选）：不本地托管，容器只做面板与探活 -->
+    <string name="settings_remote">连接外部网关（不本地托管）</string>
+    <string name="settings_remote_address">地址：127.0.0.1:8788 或 https://host:port</string>
+    <string name="settings_hint_remote">需要连电脑/服务器上已运行的实例时再打开「连接外部网关」。本机运行则照旧：导入网关项目 ZIP（自动更新或手动选择）即可热更新运行。</string>
+    <string name="settings_bad_address">地址需形如 127.0.0.1:8788 或 192.168.1.5:8788</string>
+    <string name="status_remote_running">远程网关 · %1$s · 账号 %2$d/%3$d</string>
+    <string name="status_remote_stopped">远程网关未连接</string>
+    <string name="overlay_retry">重试连接</string>
+    <string name="overlay_remote_failed">连不上远程网关：%1$s\n\n请确认网关已在目标设备运行、地址与端口正确。</string>
+    <string name="notif_remote_title">远程网关接入</string>
+    <string name="notif_remote_text">面板来自 %1$s，本 App 不托管网关进程</string>
+    <string name="log_remote">远程接入模式下没有本地启动日志。\n日志请看运行网关那一侧的控制台。</string>
+    <string name="about_mode">接入方式：%1$s · %2$s</string>
+    <string name="about_endpoint">网关地址：%1$s</string>
+    <string name="about_remote_hint">当前是远程接入，不需要在本机导入网关项目；网关本体运行在填写的设备上。</string>
+
+    <!-- 日志 -->
+    <string name="log_empty">暂无日志</string>
+
+    <!-- 关于与项目信息（合并成一个对话框） -->
+    <string name="about_app_version">App 版本：%1$s</string>
+    <!-- 本容器自己的仓库地址；点击可直接在浏览器里打开 -->
+    <string name="about_repo">仓库地址：%1$s</string>
+    <string name="about_body">APythonContainer 是网关宿主容器：App 提供 CPython 环境、常驻托管与面板外壳，仓库本身不含网关源码。导入 Python 型网关项目 ZIP（自动更新或手动选择）即可本机运行、热更新；需要连别的设备时打开「连接外部网关」。账号、配额、模型目录与用量统计都在网关那一侧处理。</string>
+</resources>

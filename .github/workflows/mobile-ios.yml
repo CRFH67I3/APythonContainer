@@ -1,0 +1,265 @@
+name: mobile-ios
+
+# iOS container build.
+#
+# iOS has no system Python, so the interpreter is linked into the app: the
+# XCFramework comes from BeeWare's python-app-support release and ships as
+# Python.framework inside the bundle. The standard library is laid out by
+# scripts/sync-core.sh under Resources/python/lib/python3.x (PYTHONHOME) and the
+# app code under Resources/app (PYTHONPATH), per CPython's iOS guide. The
+# gateway core in Resources/app is fetched from an external project ZIP by
+# sync-core.sh - this repository ships no gateway source of its own.
+#
+# scripts/install-python.sh then runs as a post-build step and converts the 68
+# binary extension modules in lib-dynload (_hashlib, _sha1, _socket, _ssl, ...)
+# into Frameworks/<name>.framework, leaving .fwork pointers behind. iOS refuses
+# to dlopen a bare .so: without this step the app dies on launch with
+# "AttributeError: module 'hashlib' has no attribute 'sha1'".
+#
+# The produced IPA is intentionally *unsigned*: signing needs the maintainer's
+# team ID and certificate, which must not live in this repository. Sideload
+# tools (AltStore/Sideloadly) or a local Xcode build with a team can sign it.
+on:
+  # 手动触发入口：代理不通、或想用当前 main 立刻重出一份包时用得上。
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # 发版 tag 要重新出包，不能复用 main 上一次构建留下的产物。
+    # tag 推送不参与 paths 过滤，所以即使这个 tag 只动了文档，也会照常构建。
+    tags: ["v*"]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-ios.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-ios.yml"
+
+concurrency:
+  group: mobile-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  # Pinned support package: bump both values together when moving Python.
+  PYTHON_SUPPORT_TAG: "3.13-b18"
+  PYTHON_SUPPORT_ASSET: "Python-3.13-iOS-support.b18.tar.gz"
+
+jobs:
+  build:
+    # iOS 26 的持续后台任务（BGContinuedProcessingTask）与新版 ActivityKit 必须用
+    # iOS 26 SDK 才能编译，因此镜像要能提供 Xcode 26；macos-14 已停止支持。
+    # 镜像默认 Xcode 仍是 16.x，下面显式切到 26。
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1)
+          if [ -z "${XCODE}" ]; then
+            echo "::error::runner 上没有 Xcode 26，iOS 26 API 无法编译"
+            exit 1
+          fi
+          sudo xcode-select -s "${XCODE}"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Resolve version from source
+        id: version
+        run: |
+          # 容器版本只跟 mobile/VERSION 走，与导入的网关版本无关。
+          # 版本名与 Android 同构：1.0-yyyyMMdd-HHmmss（Asia/Shanghai）。
+          VERSION=$(tr -d '[:space:]' < mobile/VERSION)
+          VERSION=${VERSION:-1.0}
+          BUILD_TIME=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)
+          echo "value=${VERSION}-${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+          # CFBundleVersion 格式很严：1~3 个点分隔的整数，**每段都必须 0..255**。
+          # 早先直接塞 14 位 yyyyMMddHHmmss 违反分段规则，部分签名工具会报出
+          # 与真实原因无关的「找不到 Payload」。
+          # 但「年内天数」最大 366 同样超过 255，不能拿来当一段。可行的编码：
+          #   YEAR(年-2000, 26..)  .  (MONTH*8+DAY, 最大 8*12+31=127)  .  SLOT(0..255)
+          # 三段都 ≤255；跨天时第二段变大，同一天内靠 SLOT（4 分钟一格）区分。
+          # 例 2026-12-08 13:30 -> 26.104.202
+          DAY8="${BUILD_TIME:0:8}"
+          YEAR=$(( 10#${DAY8:0:4} - 2000 ))
+          MON=$(( 10#${DAY8:4:2} ))
+          DAY=$(( 10#${DAY8:6:2} ))
+          MD=$(( MON * 8 + DAY ))
+          HH=${BUILD_TIME:9:2}; MM=${BUILD_TIME:11:2}
+          SLOT=$(( (10#$HH * 60 + 10#$MM) / 4 ))
+          [ "$SLOT" -le 255 ] || SLOT=255
+          BUILD="${YEAR}.${MD}.${SLOT}"
+          # 硬校验：每段必须 0..255，否则签名/安装工具会报莫名其妙的错。
+          # 之前「年内天数」那段最多 366 就栽在这里，所以这段断言不能省。
+          _a=${BUILD%%.*}; _r=${BUILD#*.}; _b=${_r%%.*}; _c=${_r#*.}
+          for _s in "$_a" "$_b" "$_c"; do
+            case "$_s" in
+              ''|*[!0-9]*) echo "::error::CFBundleVersion 段不是数字：$BUILD"; exit 1 ;;
+            esac
+            [ "$_s" -le 255 ] || { echo "::error::CFBundleVersion 段超过 255：$BUILD"; exit 1; }
+          done
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "版本：${VERSION}-${BUILD_TIME} (CFBundleVersion ${BUILD})"
+
+      - name: Syntax gate (container bridge)
+        run: |
+          python3 -m compileall -q \
+            mobile/shared mobile/ios/APythonContainer/PythonBridge
+          # 双形态兼容契约：iOS 的 GatewayProfile 与 Android/Python 端必须对齐。
+          python3 tests/_test_gateway_container.py
+
+      # ~200MB download; cache it so repeat builds skip GitHub Releases.
+      - name: Fetch embedded CPython
+        uses: actions/cache@v4
+        id: support-cache
+        with:
+          path: mobile/ios/Vendor
+          key: python-ios-support-${{ env.PYTHON_SUPPORT_TAG }}
+
+      - name: Download python-app-support
+        if: steps.support-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p mobile/ios/Vendor
+          URL="https://github.com/beeware/Python-Apple-support/releases/download/${PYTHON_SUPPORT_TAG}/${PYTHON_SUPPORT_ASSET}"
+          curl -sSL -o /tmp/support.tar.gz "$URL"
+          tar -xzf /tmp/support.tar.gz -C mobile/ios/Vendor
+          test -d mobile/ios/Vendor/Python.xcframework
+
+      - name: Prepare container runtime
+        run: |
+          set -euo pipefail
+          chmod +x mobile/ios/scripts/sync-core.sh mobile/ios/scripts/install-python.sh
+          mobile/ios/scripts/sync-core.sh
+          ls mobile/ios/APythonContainer/Resources/app | head -5
+          # 标准库必须落在 python/lib/pythonX.Y 这一层，否则运行时 import 全失败。
+          ls -d mobile/ios/APythonContainer/Resources/python/lib/python3.*
+          # 二进制扩展也必须在（_sha1/_hashlib/_socket/_ssl），它们只在设备切片的
+          # lib-arm64 下，漏了就是「hashlib has no attribute sha1」。
+          ls mobile/ios/APythonContainer/Resources/python/lib/python3.*/lib-dynload/_sha1*.so
+          # 容器纯度：Resources/app 里只许有桥接层，不许出现网关源码。
+          # 与 Android 的 container_purity 套件对应——这条边界比功能更容易被悄悄破坏。
+          for f in mobile/ios/APythonContainer/Resources/app/wb_*.py \
+                   mobile/ios/APythonContainer/Resources/app/dashboard.html; do
+            [ -e "$f" ] || continue
+            case "$(basename "$f")" in
+              wb_mobile_runtime.py|wb_hub_ios.py) continue ;;
+            esac
+            echo "::error::包内出现了网关源码：$f（iOS 也应是纯容器，网关靠导入）"
+            exit 1
+          done
+          echo "container purity OK"
+
+      # iOS 上 OpenSSL 没有系统 CA 路径，上游 HTTPS 必须靠随包的证书束。
+      - name: Install CA bundle
+        run: |
+          set -euo pipefail
+          DEST=mobile/ios/APythonContainer/Resources/app
+          python3 -m pip install --quiet --disable-pip-version-check --target "$DEST" certifi
+          test -f "$DEST/certifi/cacert.pem"
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd mobile/ios
+          xcodegen generate
+          ls -d APythonContainer.xcodeproj
+
+      - name: Build (unsigned)
+        run: |
+          set -euo pipefail
+          cd mobile/ios
+          xcodebuild \
+            -project APythonContainer.xcodeproj \
+            -scheme APythonContainer \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            MARKETING_VERSION="${{ steps.version.outputs.value }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify bundle contents
+        run: |
+          set -euo pipefail
+          APP="mobile/ios/build/Build/Products/Release-iphoneos/APythonContainer.app"
+          # 容器只需三样：桥接层在 app/，标准库在 python/lib/，解释器在 Frameworks/。
+          # 网关源码**不应**在包里（与 Android 一致，靠 App 内导入），下面另有断言。
+          test -f "$APP/app/wb_hub_ios.py"
+          test -f "$APP/app/wb_mobile_runtime.py"
+          test -f "$APP/app/certifi/cacert.pem"
+          if [ -f "$APP/app/wb_proxy.py" ] || [ -f "$APP/app/dashboard.html" ]; then
+            echo "::error::iOS 包里出现了网关源码（wb_proxy.py / dashboard.html），容器纯度被破坏"
+            exit 1
+          fi
+          ls -d "$APP"/python/lib/python3.*/os.py >/dev/null
+          ls -d "$APP"/python/lib/python3.*/encodings/__init__.py >/dev/null
+          test -d "$APP/Frameworks/Python.framework"
+          # 二进制扩展必须已经转成 framework 并留下 .fwork 指针：这是 iOS 上
+          # 唯一能被 dlopen 的形态。缺了它，App 启动即报
+          #   AttributeError: module 'hashlib' has no attribute 'sha1'
+          # 接着 _socket / _ssl 也全废，网关根本监听不了端口。
+          ls "$APP"/python/lib/python3.*/lib-dynload/_sha1*.fwork >/dev/null
+          test -d "$APP/Frameworks/_sha1.framework"
+          test -d "$APP/Frameworks/_hashlib.framework"
+          test -d "$APP/Frameworks/_socket.framework"
+          test -d "$APP/Frameworks/_ssl.framework"
+          # 反向校验：Frameworks 之外不许残留可执行的 .so（App Store 会拒）。
+          stray=$(find "$APP" -name '*.so' -not -path "*/Frameworks/*" | head -n 1)
+          if [ -n "$stray" ]; then
+            echo "::error::Frameworks 之外仍有 .so 二进制：$stray"
+            exit 1
+          fi
+          # 实时活动：appex 必须在 PlugIns/ 里，且主包 Info.plist 声明了 Live Activity
+          # 与持续后台任务的 identifier（缺任一项，锁屏/灵动岛或后台保活就是静默失效）。
+          test -d "$APP/PlugIns/APythonContainerWidget.appex"
+          test -f "$APP/PlugIns/APythonContainerWidget.appex/APythonContainerWidget"
+          /usr/libexec/PlistBuddy -c "Print :NSSupportsLiveActivities" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers:0" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" \
+            "$APP/PlugIns/APythonContainerWidget.appex/Info.plist"
+          du -sh "$APP"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          cd mobile/ios
+          APP="build/Build/Products/Release-iphoneos/APythonContainer.app"
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa
+          # Payload 必须是 zip 顶层目录，.ipa 就是普通 zip。
+          # -X 去掉 uid/额外属性（个别签名工具会因此解析出错），
+          # -y 保留符号链接（Frameworks 里有），-r 递归。
+          IPA="../../APythonContainer-${{ steps.version.outputs.value }}-unsigned.ipa"
+          rm -f "$IPA"
+          zip -qryX "$IPA" Payload
+          # 结构自检：签名工具报「找不到 Payload」基本都是这里不对，
+          # 与其等用户反馈，不如构建时就判红。
+          python3 - "$IPA" <<'PY'
+          import sys, zipfile
+          p = sys.argv[1]
+          z = zipfile.ZipFile(p)
+          names = z.namelist()
+          assert names, "IPA 为空"
+          outside = [n for n in names if not n.startswith("Payload/")]
+          assert not outside, "有不在 Payload/ 下的条目：%r" % outside[:5]
+          assert names[0].startswith("Payload/"), "首条不是 Payload/：" + names[0]
+          apps = sorted({n.split("/")[1] for n in names
+                         if n.count("/") >= 1 and n.split("/")[1].endswith(".app")})
+          assert apps, "没有找到 .app"
+          print("IPA 结构校验通过：%d 条目，应用包 %r" % (len(names), apps))
+          PY
+          du -h "$IPA"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apythoncontainer-ios
+          path: mobile/ios/*.ipa
+          if-no-files-found: error

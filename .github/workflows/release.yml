@@ -1,0 +1,190 @@
+name: release
+
+# 汇总两端产物并**手动**发布 Release。
+#
+# 设计原则：构建 ≠ 发布。
+#   * 打 v* tag 只会触发移动端构建（mobile-android / mobile-ios），产物留在
+#     Actions 的 artifact 里，不会自动变成 Release——发布前必须有人（维护者或
+#     自动化验证）先核对产物。
+#   * 核对通过后再手动跑本工作流，它才去下载那两个 artifact 并创建 Release。
+#
+# 为什么独立一个工作流而不是让两端各自建 Release：Release 只能由一处创建，
+# 否则两个工作流会抢同一个 tag，后到的要么失败、要么把先建的覆盖掉。
+#
+# 产物约定：
+#   * Android：arm64 / armv7 / x64 各自的 debug 与 release，全部用仓库 Secrets
+#     里的固定 keystore 签名（同一份证书，可互相覆盖安装）。
+#   * iOS：未签名 IPA（签名要维护者的 Team 与证书，仓库里没有，也不该有）。
+on:
+  # 只保留手动触发：不再由 tag push 自动发布。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（形如 v1.1，必须是已推送且构建成功的 tag）"
+        required: true
+      confirm:
+        description: "我已核对过产物，确认发布（输入 yes）"
+        required: true
+        default: "no"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      # 发布是人工闸门：必须显式输入 yes，避免误触发把未验证的产物发出去。
+      - name: Require explicit confirmation
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event.inputs.confirm }}" != "yes" ]; then
+            echo "::error::未确认发布。请先核对产物，再以 confirm=yes 重新运行。"
+            exit 1
+          fi
+          echo "已确认发布 ${{ github.event.inputs.tag }}"
+
+      # 注意：不能写 `ref: ${{ inputs.tag }}`。actions/checkout 会把 ref 当**分支**去
+      # fetch（refs/heads/v1.1），而 v1.1 是 tag，于是直接失败（实测踩过）。
+      # 这里先 checkout 默认分支，再单独 fetch 目标 tag 并按它检出。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout the tag
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag }}"
+          git fetch --tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git checkout --force "refs/tags/${TAG}"
+          git log -1 --format='%H %s'
+
+      - name: Resolve tag and version
+        id: v
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag }}"
+          [ -n "$TAG" ] || { echo "::error::没有解析到 tag"; exit 1; }
+          # checkout 之后才读得到 mobile/VERSION。
+          VERSION=$(tr -d '[:space:]' < mobile/VERSION || true)
+          # 关键：本工作流不再由 tag push 触发，github.sha 是**默认分支**的提交，
+          # 拿它去找构建会一无所获。这里显式把 tag 解析成它指向的提交。
+          SHA=$(git rev-parse "refs/tags/${TAG}^{commit}" 2>/dev/null) \
+            || { echo "::error::找不到 tag $TAG（是否已推送？）"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG version=${VERSION:-unknown} sha=$SHA"
+
+      # 按 tag 指向的提交去找那两个构建运行，而不是按运行 id——id 没法跨工作流转交。
+      - name: Wait for android + ios builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ steps.v.outputs.sha }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 60 * 60 ))
+          for wf in mobile-android mobile-ios; do
+            echo "== 等待 $wf"
+            while :; do
+              [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::$wf 等待超时"; exit 1; }
+              json=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$wf" \
+                       --commit "$SHA" --limit 1 --json databaseId,status,conclusion,event \
+                       --jq '.[0]' 2>/dev/null || echo '{}')
+              status=$(printf '%s' "$json" | jq -r '.status // ""')
+              concl=$(printf '%s' "$json" | jq -r '.conclusion // ""')
+              id=$(printf '%s' "$json" | jq -r '.databaseId // ""')
+              echo "   $wf: status=$status conclusion=$concl id=$id"
+              if [ "$status" = "completed" ]; then
+                if [ "$concl" != "success" ]; then
+                  echo "::error::$wf 构建失败（conclusion=$concl）"
+                  exit 1
+                fi
+                echo "run_id=$id" >> "/tmp/$wf.run"
+                break
+              fi
+              sleep 20
+            done
+          done
+
+      - name: Download artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for wf in mobile-android mobile-ios; do
+            id=$(cut -d= -f2 "/tmp/$wf.run")
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --dir "raw-$wf"
+          done
+          ls -R raw-mobile-android raw-mobile-ios | head -40
+
+          TAG="${{ steps.v.outputs.tag }}"
+          # 安卓：每个 ABI 的 release 与 debug 分开放，文件名带上 tag 与 ABI。
+          for apk in raw-mobile-android/*/*/release/*.apk raw-mobile-android/*/*/*/release/*.apk; do
+            [ -f "$apk" ] || continue
+            flavor=$(basename "$(dirname "$(dirname "$apk")")")
+            cp "$apk" "dist/apythoncontainer-android-${TAG}-${flavor}.apk"
+          done
+          for apk in raw-mobile-android/*/*/debug/*.apk raw-mobile-android/*/*/*/debug/*.apk; do
+            [ -f "$apk" ] || continue
+            flavor=$(basename "$(dirname "$(dirname "$apk")")")
+            cp "$apk" "dist/apythoncontainer-android-${TAG}-${flavor}-debug.apk"
+          done
+          # iOS：未签名 IPA，文件名写明。
+          for ipa in raw-mobile-ios/**/*.ipa raw-mobile-ios/*.ipa; do
+            [ -f "$ipa" ] || continue
+            cp "$ipa" "dist/apythoncontainer-ios-${TAG}-unsigned.ipa"
+          done
+          ls -lh dist
+          # 期望 6 个 APK（arm64 / armv7 / x64 × release+debug）+ 1 个 IPA = 7。
+          # 少一个都说明某个 flavor 没构建出来，不能发半套产物。
+          [ "$(ls -1 dist | wc -l)" -ge 7 ] \
+            || { echo "::error::产物不足，检查上游 artifact 名字是否改了"; exit 1; }
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          APythonContainer ${TAG}
+
+          容器版本：${VERSION}
+
+          ## 下载
+
+          | 文件 | 适用 |
+          |---|---|
+          | \`apythoncontainer-android-${TAG}-arm64.apk\` | Android 手机（绝大多数设备，release 版） |
+          | \`apythoncontainer-android-${TAG}-armv7.apk\` | 32 位老设备（release 版） |
+          | \`apythoncontainer-android-${TAG}-x64.apk\` | Android 模拟器 / x86_64 设备（release 版） |
+          | \`apythoncontainer-android-${TAG}-arm64-debug.apk\` | 排查问题用的调试包 |
+          | \`apythoncontainer-android-${TAG}-armv7-debug.apk\` | 32 位老设备的调试包 |
+          | \`apythoncontainer-android-${TAG}-x64-debug.apk\` | 模拟器调试包 |
+          | \`apythoncontainer-ios-${TAG}-unsigned.ipa\` | iOS，**未签名**，需自行签名 |
+
+          ## 说明
+
+          - Android 三个 ABI：\`arm64-v8a\`（主流）、\`x86_64\`（模拟器）、
+            \`armeabi-v7a\`（32 位老设备）。前两者内置 Python 3.13；armv7 因 Chaquopy
+            只对 Python 3.11 及更早提供 32 位解释器，使用 Python 3.11。
+          - 所有安卓包统一使用同一份固定 keystore 签名，因此后续版本可直接覆盖安装。
+            安装前请先卸载其它签名的同包名版本。
+          - 包名 \`com.apythoncontainer.host\`。
+          - iOS 是未签名 IPA：用 AltStore / Sideloadly 等工具自行签名安装。
+          - 首次打开需要联网导入网关项目（自动导入或手动选 ZIP）。
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+            echo "已更新既有 release $TAG"
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "APythonContainer ${TAG}" --notes-file notes.md --latest
+            echo "已创建 release $TAG"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY"

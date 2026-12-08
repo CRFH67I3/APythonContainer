@@ -1,0 +1,229 @@
+name: mobile-android
+
+# Android container build.
+#
+# This repository holds only the shell: Chaquopy's CPython plus a thin runtime
+# that imports an external gateway ZIP on first launch. No gateway source is
+# packaged into the APK (a step below asserts that), so an upstream gateway
+# change never needs an APK rebuild - only shell changes do.
+on:
+  # 手动触发入口：代理不通、或想用当前 main 立刻重出一份包时用得上。
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # 发版 tag 要重新出包，不能复用 main 上一次构建留下的 artifact。
+    # tag 推送不参与 paths 过滤，即使只动了文档也会照常构建。
+    tags: ["v*"]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-android.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-android.yml"
+
+concurrency:
+  group: mobile-android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # 两个 ABI flavor × debug/release = 4 个变体，比单包时多出一倍打包次数。
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # AGP 9.4 needs JDK 17, SDK Build Tools 36 and Gradle 9.6; Chaquopy needs a
+      # host Python whose minor version matches the embedded one.
+      # 两个解释器都要装：arm64 / x64 用 3.13，armv7 用 3.11（Chaquopy 只在
+      # 3.11 及更早提供 32 位解释器）。Chaquopy 按 flavor 找对应版本的
+      # python3.11 / python3.13，所以两个都得在 PATH 上。
+      # setup-java 走 v6：官方已弃用 v1-v4，v5 起改用 Node 24 运行时。
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.13
+            3.11
+      - name: Show build Pythons
+        run: |
+          python3.13 -V || true
+          python3.11 -V || true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Syntax gate (container bridge)
+        run: |
+          python -m compileall -q \
+            mobile/shared mobile/android/app/src/main/python
+          # compileall 会在被编译的源码旁边留 __pycache__。这个目录稍后会被
+          # Chaquopy 整个打进 assets/chaquopy/app.imy，所以编译完必须清掉——
+          # 否则 APK 里会多出一份构建脏东西（测试套件也可能顺手写一份）。
+          rm -rf mobile/android/app/src/main/python/__pycache__
+          # 「自动导入最新版」的接线与解压契约：按钮还在、下载地址首选镜像、
+          # ZIP 结构与解压逻辑对得上。纯离线、亚秒级，编译前先把这类低级错误拦掉。
+          python tests/_test_android_auto_import.py
+          # 容器契约：ZIP 识别、三端地址/字段契约、容器绝不携带网关源码。
+          python tests/_test_gateway_container.py
+
+      # 固定 debug 签名。
+      # AGP 在没有 debug.keystore 时会**现场生成**一对随机密钥：alias
+      # （androiddebugkey）和口令（android）都是固定值，密钥本身不是。托管 runner
+      # 每次都是全新虚拟机，于是每次构建的证书都不同——跨构建无法覆盖安装
+      # （INSTALL_FAILED_UPDATE_INCOMPATIBLE），依赖签名指纹的校验也会失效。
+      # 把一份固定 keystore 存进 secret，构建前还原，签名就稳定了。
+      # secret 里放的是 **base64 文本**，不是 keystore 二进制：Secret 的值必须是
+      # 合法 UTF-8，直接塞二进制会让整个工作流在 startup 阶段失败，报
+      # "The secret ... is not properly UTF-8 encoded"，连 job 都不会创建。
+      # 固定签名（debug 与 release 共用同一份 keystore）。
+      # AGP 在没有 keystore 时会**现场生成**一对随机密钥：托管 runner 每次都是全新
+      # 虚拟机，于是每次构建的证书都不同——跨构建无法覆盖安装
+      # （INSTALL_FAILED_UPDATE_INCOMPATIBLE），依赖签名指纹的校验也会失效。
+      # 把一份固定 keystore 存进 secret，构建前还原，签名就稳定了。
+      # secret 里放的是 **base64 文本**，不是 keystore 二进制：Secret 的值必须是
+      # 合法 UTF-8，直接塞二进制会让整个工作流在 startup 阶段失败，报
+      # "The secret ... is not properly UTF-8 encoded"，连 job 都不会创建。
+      # 口令 / 别名同样走 secret，不写死在仓库里。
+      - name: Restore fixed keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.WB_ANDROID_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.WB_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.WB_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.WB_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            echo "::warning::未配置 WB_ANDROID_KEYSTORE_B64：本次签名由 AGP 随机生成，无法覆盖安装其它构建"
+            exit 0
+          fi
+          if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then
+            echo "::error::缺 WB_ANDROID_KEYSTORE_PASSWORD 或 WB_ANDROID_KEY_ALIAS，无法用固定 keystore 签名"
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/apythoncontainer.keystore"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
+          chmod 600 "$KS"
+          # 先验一次：口令或别名错了要在这里报，而不是等签名阶段才炸。
+          keytool -list -keystore "$KS" \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+          echo "keystore 已还原：$KS"
+          keytool -list -v -keystore "$KS" \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" \
+            | grep -E "SHA256:" || true
+          # 显式告诉 Gradle 用哪份 keystore。不要指望 ~/.android/debug.keystore：
+          # runner 的 ANDROID_SDK_HOME / ANDROID_USER_HOME 与 $HOME 不一致时，
+          # AGP 会忽略它并自己生成一对随机密钥（实测踩过）。
+          # debug 与 release 都指向这一份，两种包签名一致。
+          {
+            echo "WB_ANDROID_KEYSTORE=$KS"
+            echo "WB_ANDROID_DEBUG_KEYSTORE=$KS"
+            echo "WB_ANDROID_KEYSTORE_PASSWORD=$STORE_PASSWORD"
+            echo "WB_ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "WB_ANDROID_KEY_PASSWORD=${KEY_PASSWORD:-$STORE_PASSWORD}"
+          } >> "$GITHUB_ENV"
+
+      # 每个 ABI 一个 flavor（arm64 / armv7 / x64），assembleDebug/assembleRelease
+      # 会把三个 flavor 的两种构建都产出来（共 6 个包）。
+      # 产物路径因此多了一层 flavor 目录：apk/<flavor>/<buildType>/app-<flavor>-<buildType>.apk
+      - name: Build APK
+        working-directory: mobile/android
+        run: gradle :app:assembleDebug :app:assembleRelease --stacktrace
+
+      - name: Report artifacts
+        run: |
+          set -euo pipefail
+          shopt -s globstar
+          ls -lh mobile/android/app/build/outputs/apk/**/*.apk
+          # 容器模式：APK 里只应有 Python 运行时与薄桥接层，**不应**再有网关源码
+          # （Python 型靠导入 ZIP，可热更新）。
+          # 一旦 assets/core 又冒出来，说明构建脚本还在把核心打进包——那会让
+          # 「导入 ZIP 升级网关」的版本判断失效（包内旧核心与导入的新项目打架）。
+          # 同时校验拆包真的生效：一个包只能带一个 ABI 的原生库、一份 ABI 专属标准库。
+          for apk in mobile/android/app/build/outputs/apk/*/*/*.apk; do
+            echo "== $apk ($(du -h "$apk" | cut -f1))"
+            listing=$(unzip -l "$apk")
+            printf '%s\n' "$listing" | grep -q "assets/chaquopy/" \
+              || { echo "::error::$apk 里没有 Chaquopy 运行时，Python 环境没打进去"; exit 1; }
+            # 不止 wb_proxy.py：整个 assets/core/、任何 .py/.pyc、以及面板 HTML
+            # 都不该出现——APK 只是容器，网关必须完全来自用户导入的 ZIP。
+            if printf '%s\n' "$listing" \
+                | awk '$4 ~ /^assets\/core\// || $4 ~ /\.pyc?$/ || $4 ~ /(^|\/)dashboard\.html$/ {print; hit=1} END {exit !hit}'; then
+              echo "::error::$apk 里出现了网关文件（assets/core 或 .py/.pyc/dashboard.html）"
+              exit 1
+            fi
+            # 网关（Python 型）是纯标准库实现；带出任何 pip 依赖都说明有东西被搬进了 APK。
+            deps=$(unzip -p "$apk" assets/chaquopy/requirements-common.imy 2>/dev/null | tr -d '\000' | wc -c)
+            echo "   依赖清单字节数: $deps（空包约 22 B，只是 ZIP 尾）"
+            [ "$deps" -lt 200 ] || { echo "::error::$apk 带了 pip 依赖，容器不该有第三方包"; exit 1; }
+
+            abis=$(printf '%s\n' "$listing" \
+              | awk '$4 ~ /^lib\// {split($4, p, "/"); print p[2]}' | sort -u)
+            echo "   原生库 ABI: $(echo "$abis" | tr '\n' ' ')"
+            [ "$(printf '%s\n' "$abis" | wc -l)" -eq 1 ] \
+              || { echo "::error::$apk 带了多个 ABI 的原生库，拆包没生效"; exit 1; }
+
+            stdlib=$(printf '%s\n' "$listing" | awk '
+              $4 ~ /^assets\/chaquopy\/stdlib-/ && $4 !~ /stdlib-common/ {n++} END {print n + 0}')
+            echo "   ABI 专属标准库份数: $stdlib"
+            [ "$stdlib" -eq 1 ] \
+              || { echo "::error::$apk 带了 $stdlib 份 ABI 标准库，拆包没生效"; exit 1; }
+          done
+
+      # 把实际签进 APK 的证书打出来；配置了固定签名时还要核对指纹，
+      # 签名没生效就判红——否则会一直发出签不上的包而没人发现。
+      - name: Verify signing certificate
+        env:
+          EXPECTED_SHA256: ${{ vars.WB_ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner \
+            | sort -V | tail -n1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::warning::找不到 apksigner，跳过证书指纹校验"
+            exit 0
+          fi
+          DONE=()
+          for apk in mobile/android/app/build/outputs/apk/*/*/*.apk; do
+            echo "== $apk"
+            # apksigner 输出形如：
+            #   Signer #1 certificate SHA-256 digest: 88e91332ebcf...
+            # 冒号在标签里也有，所以只能取最后一个冒号之后的部分，再去掉空格、
+            # 转大写。不能用 awk -F: 取 $2——那样拿到的是 "certificate SHA-256 digest"。
+            sha=$("$APKSIGNER" verify --print-certs "$apk" \
+              | grep -i "SHA-256 digest" | head -n1 \
+              | sed 's/.*: *//' \
+              | tr -d ' :' | tr 'a-f' 'A-F')
+            echo "   SHA-256: $sha"
+            if ! printf '%s' "$sha" | grep -Eq '^[0-9A-F]{64}$'; then
+              echo "::error::没能从这个 APK 解析出证书指纹（apksigner 输出变了？）：$sha"
+              exit 1
+            fi
+            DONE+=("$sha")
+          done
+          # 期望指纹放在仓库 Variable（不是 Secret）里：它本来就是公开信息。
+          if [ -n "${EXPECTED_SHA256:-}" ]; then
+            WANT=$(printf '%s' "$EXPECTED_SHA256" | tr -d ' :' | tr 'a-f' 'A-F')
+            for sha in "${DONE[@]}"; do
+              if [ "$sha" != "$WANT" ]; then
+                echo "::error::签名指纹不符：期望 $WANT，实际 $sha（固定 keystore 没生效？）"
+                exit 1
+              fi
+            done
+            echo "所有 APK 的签名指纹都等于期望值：$WANT"
+          else
+            echo "::notice::未设置 WB_ANDROID_CERT_SHA256，只打印不校验"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apythoncontainer-android
+          path: mobile/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

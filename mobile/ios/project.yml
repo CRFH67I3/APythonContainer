@@ -1,0 +1,125 @@
+# XcodeGen 工程描述：用文本定义 iOS 工程，CI 里 `xcodegen generate` 出 .xcodeproj，
+# 避免把几千行的 pbxproj 二进制式文件塞进仓库、也避免合并冲突。
+name: APythonContainer
+
+options:
+  bundleIdPrefix: com.apythoncontainer
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  # 固定工程格式为 Xcode 15.3（objectVersion 56）：默认的 xcode16_0 会写
+  # objectVersion 77，Xcode 15 打不开（"future Xcode project file format"）。
+  # 我们只用到 iOS 15 时代的能力，没有理由把构建工具链绑死在 Xcode 16 上。
+  projectFormat: xcode15_3
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    # preBuildScripts 要复制仓库里的网关核心，脚本沙箱必须关掉。
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.10.1"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_BITCODE: "NO"
+
+targets:
+  # 实时活动（Live Activity）的 Widget Extension：锁屏卡片 + 灵动岛。
+  # 单独一个 extension target 是 ActivityKit 的硬要求，App 内没法直接画锁屏卡片。
+  # 部署版本单独提到 16.1：Live Activity 就是从这个版本开始有的，主 App 仍保持 15。
+  APythonContainerWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: APythonContainerWidget
+        # 这个 plist 走 INFOPLIST_FILE，不能再当资源复制，否则 "Multiple commands produce Info.plist"。
+        excludes:
+          - "Info.plist"
+      # 与主 App 共享同一份 ActivityAttributes 定义（两边各编译一份，靠类型名配对）。
+      - path: Shared
+    settings:
+      base:
+        INFOPLIST_FILE: APythonContainerWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        PRODUCT_BUNDLE_IDENTIFIER: com.apythoncontainer.host.widget
+        PRODUCT_NAME: APythonContainerWidget
+        SKIP_INSTALL: "YES"
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  APythonContainer:
+    type: application
+    platform: iOS
+    sources:
+      - path: APythonContainer/Sources
+      # 实时活动的共享定义（与 Widget Extension 同一个文件）。
+      - path: Shared
+      # App 图标（与 Android 同一套设计）。
+      # 关键：**不能**写 type: folder。folder 会把 xcassets 原样拷进包，Xcode 不
+      # 编译它，生成不出 Assets.car，Info.plist 里也没有 CFBundleIcons——图标于是
+      # 完全不生效（v1.4 实测踩过）。不带 type 时 XcodeGen 按 asset catalog 处理，
+      # 自动进 Resources 构建阶段并被 actool 编译。
+      - path: APythonContainer/Resources/Assets.xcassets
+      # 文件夹引用，整个目录原样进包，与 CPython 官方 iOS 指南的布局一一对应：
+      #   Resources/app     → 包内 app/    桥接层 wb_hub_ios.py（PYTHONPATH 的一项）
+      #   Resources/python  → 包内 python/ CPython 标准库（PYTHONHOME，须保留
+      #                                    lib/pythonX.Y 这一层，getpath 只认这个形状）
+      # 注意：包内 app/ 只放桥接层，**不含任何网关源码**——与 Android 一致，
+      # 网关由用户在 App 内导入 ZIP 后解压到沙盒，运行时把沙盒目录加进 PYTHONPATH。
+      - path: APythonContainer/Resources/app
+        type: folder
+        buildPhase: resources
+      - path: APythonContainer/Resources/python
+        type: folder
+        buildPhase: resources
+    dependencies:
+      # BeeWare python-app-support 产出的 XCFramework（CI 下载，不入库）。
+      - framework: Vendor/Python.xcframework
+        embed: true
+        codeSign: true
+      # appex 必须嵌入主包 PlugIns/，否则锁屏与灵动岛都不会出现卡片。
+      - target: APythonContainerWidget
+        embed: true
+    preBuildScripts:
+      - name: Sync gateway core
+        basedOnDependencyAnalysis: false
+        script: |
+          "$SRCROOT/scripts/sync-core.sh"
+    # CPython 的二进制扩展（lib-dynload 里的 68 个 .so：_hashlib、_sha1、
+    # _socket、_ssl……）必须转成 Frameworks/<name>.framework 才能被 iOS 加载，
+    # 并在原位置留下 .fwork 指针。这一步跑在资源拷贝与 framework 嵌入之后、
+    # app 签名之前，因此脚本自己给新建的 framework 签名。
+    # 漏掉它的症状就是启动即报
+    #   AttributeError: module 'hashlib' has no attribute 'sha1'
+    postBuildScripts:
+      - name: Process Python libraries
+        basedOnDependencyAnalysis: false
+        script: |
+          "$SRCROOT/scripts/install-python.sh"
+    settings:
+      base:
+        INFOPLIST_FILE: APythonContainer/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        # 指定用哪个图标集。不设它，即使编出了 Assets.car，Info.plist 里也不会
+        # 写入 CFBundleIcons，桌面上仍是默认白图标。
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.apythoncontainer.host
+        PRODUCT_NAME: APythonContainer
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # CPython 的 C API 通过桥接头暴露，走官方文档给的 `#include <Python/Python.h>`
+        # 路径，不依赖 Swift 能否 `import Python`。
+        SWIFT_OBJC_BRIDGING_HEADER: APythonContainer/Sources/APythonContainer-Bridging-Header.h
+        # 注意：不要再手动加 Python.xcframework 的 FRAMEWORK_SEARCH_PATHS。
+        # Xcode 会把切片里的 Python.framework 复制到 $(BUILT_PRODUCTS_DIR) 并自动加进
+        # 搜索路径；再指一份 Vendor 下的副本会让 clang 同时看到两个
+        # Python.framework/Headers/module.modulemap，报 "redefinition of module 'Python'"。
+        #
+        # 头文件按官方文档指到 BUILT_PRODUCTS_DIR 里那一份：Python.framework 的
+        # module.modulemap 在 Headers/ 下，只有把该目录放进 header search path，
+        # clang 才能在 include 时加载模块定义，否则报
+        # "module 'Python' ... is not defined in any loaded module map file"。
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(BUILT_PRODUCTS_DIR)/Python.framework/Headers
+        # framework 头里用引号 include 同名头文件，iOS SDK 默认对此告警，关掉。
+        CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: "NO"
