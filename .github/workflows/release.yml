@@ -178,13 +178,51 @@ jobs:
           - iOS 是未签名 IPA：用 AltStore / Sideloadly 等工具自行签名安装。
           - 首次打开需要联网导入网关项目（自动导入或手动选 ZIP）。
           EOF
+          # 先确保 Release 存在（不带文件），再**逐个**上传。
+          # 不能写成 `gh release create "$TAG" dist/*`：一次传多个文件时，最后一个
+          # （这里是 IPA）会被静默丢弃——gh 仍以 0 退出、CI 报 success，Release 里
+          # 却只有 6 个 APK。实测 v1.1 就是这样丢的 IPA，用户下到的「ipa」其实是
+          # 404 页面，签名工具于是报 missingEndOfCentralDirectoryRecord。
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            echo "Release $TAG 已存在，更新说明"
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
-            echo "已更新既有 release $TAG"
           else
-            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "APythonContainer ${TAG}" --notes-file notes.md --latest
             echo "已创建 release $TAG"
           fi
+
+          EXPECTED=$(ls -1 dist | wc -l)
+          echo "待上传 $EXPECTED 个产物"
+          for f in dist/*; do
+            echo "  上传 $(basename "$f") ($(du -h "$f" | cut -f1))"
+            gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber
+          done
+
+          # 上传后必须核对数量与每个文件的大小：漏传一个也是「发半套产物」，
+          # 宁可判红重跑，也不要让用户拿到打不开的文件。
+          echo "== 校验 Release 资产 =="
+          ACTUAL=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets | length')
+          echo "  期望 $EXPECTED 个，实际 $ACTUAL 个"
+          if [ "$ACTUAL" -ne "$EXPECTED" ]; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[] | "    \(.name) \(.size)"'
+            echo "::error::Release 资产数量不符（期望 $EXPECTED，实际 $ACTUAL）"
+            exit 1
+          fi
+          # 逐个比对大小，防止「上传成功但内容截断」。
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | "\(.name)\t\(.size)"' > /tmp/remote.tsv
+          while IFS=$(printf '\t') read -r name size; do
+            [ -n "$name" ] || continue
+            local_size=$(stat -c %s "dist/$name" 2>/dev/null || echo 0)
+            if [ "$size" != "$local_size" ]; then
+              echo "::error::$name 大小不符（本地 $local_size，远端 $size）"
+              exit 1
+            fi
+            echo "  OK $name ($size bytes)"
+          done < /tmp/remote.tsv
+          echo "所有产物上传完整"
+
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY"
