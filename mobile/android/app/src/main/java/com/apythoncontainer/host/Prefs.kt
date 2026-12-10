@@ -20,6 +20,10 @@ object Prefs {
     private const val KEY_REMOTE = "remote"
     private const val KEY_REMOTE_BASE = "remote-base"
     private const val KEY_PORT_HOP = "port-hop"
+    private const val KEY_UPDATE_CHECK = "update-check"
+
+    /** ETag 的键前缀，后面直接接下载地址（见 [gatewayEtag]）。 */
+    private const val ETAG_PREFIX = "etag:"
 
     const val DEFAULT_PORT = 8788
 
@@ -95,5 +99,48 @@ object Prefs {
 
     fun setPortHop(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_PORT_HOP, enabled).apply()
+    }
+
+    // ---------------------------------------------------------------- 启动时检测网关更新
+    /**
+     * 打开 App 时向上游探一次网关有没有新版本（默认关）。
+     *
+     * 默认关是有意的：这是一次联网行为，而且首装之前没有可比对的基线。
+     * 用户想要「有更新就提醒」时自己打开；探测只发 HEAD 拿 ETag，不下载正文。
+     */
+    fun updateCheckOnLaunch(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_UPDATE_CHECK, false)
+
+    fun setUpdateCheckOnLaunch(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_UPDATE_CHECK, enabled).apply()
+    }
+
+    /**
+     * 上一次见到的上游 ETag，按下载地址分开存。
+     *
+     * 为什么不存一个全局值：三个地址（两个镜像 + 直连）由不同的服务端算 ETag，
+     * 同一份代码在三处拿到的值并不相同。混着比会一直误报「有新版本」，所以按
+     * URL 分开记，各自跟自己比。
+     */
+    fun gatewayEtag(context: Context, url: String): String? =
+        prefs(context).getString(ETAG_PREFIX + url, null)
+
+    fun setGatewayEtag(context: Context, url: String, etag: String) {
+        prefs(context).edit().putString(ETAG_PREFIX + url, etag).apply()
+    }
+
+    /**
+     * 忘掉全部已知 ETag（导入/更新成功后调用）。
+     *
+     * 刚装上的就是最新的，但本地记的还是**安装前**那一版的 ETag；不清掉的话
+     * 下次打开会把「刚装的这个版本」当成新版本再提醒一次。清空后下一次探测
+     * 只重新记录、不弹窗。
+     */
+    fun forgetGatewayEtags(context: Context) {
+        val editor = prefs(context).edit()
+        prefs(context).all.keys
+            .filter { it.startsWith(ETAG_PREFIX) }
+            .forEach { editor.remove(it) }
+        editor.apply()
     }
 }

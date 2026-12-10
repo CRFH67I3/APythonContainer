@@ -50,8 +50,60 @@ enum ProjectBridge {
             Settings.projectPath = root
             Settings.projectVersion = result["version"] as? String ?? ""
             Settings.projectImportedAt = Date().timeIntervalSince1970
+            // 刚装上的就是最新的：清掉探测基线，否则下次启动会把「刚装的这个
+            // 版本」当成新版本再提醒一次。
+            Settings.forgetGatewayEtags()
         }
         return result
+    }
+
+    // MARK: - 打开 App 时探测更新（与 Android 的 probeLatest 同义）
+
+    /// 一次探测的结果。
+    struct Probe {
+        /// 上游内容与上次记录不同（= 有新版本）；首次探测恒为 false。
+        let changed: Bool
+        /// 本次真正生效的地址（空串表示三个地址全失败）。
+        let url: String
+        /// 本次拿到的 ETag（空串表示没拿到）。
+        let etag: String
+    }
+
+    /// 只发 HEAD 拿 ETag，不下载正文。
+    ///
+    /// 地址列表与 [zipURLs] 一致：能下载的地方才谈得上检测，镜像全挂时这里也会
+    /// 一起失败，不会出现「提示有更新但下不动」。ETag 按地址分开记，因为同一份
+    /// 代码在镜像与直连上算出的值并不相同。
+    static func probeLatest() async -> Probe {
+        for raw in zipURLs {
+            guard let url = URL(string: raw) else { continue }
+            var request = URLRequest(url: url)
+            request.httpMethod = "HEAD"
+            request.timeoutInterval = 20
+            request.setValue("APythonContainer-iOS", forHTTPHeaderField: "User-Agent")
+            guard let (_, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse else {
+                continue
+            }
+            guard http.statusCode == 200 else { continue }
+            let etag = http.value(forHTTPHeaderField: "ETag") ?? ""
+            if etag.isEmpty { continue }
+            let known = Settings.gatewayEtag(raw)
+            // 第一次见这个地址：只记录基线，不提示——没有基线时「变了」无从谈起。
+            if known == nil {
+                Settings.setGatewayEtag(raw, etag)
+                return Probe(changed: false, url: raw, etag: etag)
+            }
+            return Probe(changed: known != etag, url: raw, etag: etag)
+        }
+        return Probe(changed: false, url: "", etag: "")
+    }
+
+    /// 记下「已经提示过这个版本」，避免每次打开都弹同一个窗口。
+    static func remember(_ probe: Probe) {
+        if !probe.url.isEmpty && !probe.etag.isEmpty {
+            Settings.setGatewayEtag(probe.url, probe.etag)
+        }
     }
 
     // MARK: - 自动更新

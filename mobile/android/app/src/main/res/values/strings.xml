@@ -112,4 +112,19 @@
     <!-- 本容器自己的仓库地址；点击可直接在浏览器里打开 -->
     <string name="about_repo">仓库地址：%1$s</string>
     <string name="about_body">APythonContainer 是网关宿主容器：App 提供 CPython 环境、常驻托管与面板外壳，仓库本身不含网关源码。导入 Python 型网关项目 ZIP（自动更新或手动选择）即可本机运行、热更新；需要连别的设备时打开「连接外部网关」。账号、配额、模型目录与用量统计都在网关那一侧处理。</string>
+
+    <!-- 打开 App 时检测网关更新（默认关，见 settings_update_check 开关） -->
+    <string name="settings_update_check">打开 App 时检查网关更新（有更新才提示）</string>
+    <string name="update_available_title">发现网关新版本</string>
+    <string name="update_available_body">上游网关有新版本可用。\n\n当前已安装：%1$s\n\n是否现在更新？更新只会替换网关代码，账号与配置数据不受影响。</string>
+    <string name="update_available_now">立即更新</string>
+    <string name="update_available_later">稍后</string>
+
+    <!-- 面板的文件导入 / 导出：WebView 本身既不弹选择器也不落盘，这两组是补齐那两步 -->
+    <string name="file_chooser_title">选择文件</string>
+    <string name="download_preparing">正在准备文件…</string>
+    <string name="download_ok">已保存：%1$s</string>
+    <string name="download_failed">下载失败：%1$s</string>
+    <string name="download_unsupported">不支持这种下载（只处理 http(s) 与内联数据）</string>
+    <string name="save_failed">保存失败：%1$s</string>
 </resources>

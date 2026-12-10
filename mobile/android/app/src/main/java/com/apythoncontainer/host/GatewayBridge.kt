@@ -81,6 +81,9 @@ object GatewayBridge {
             Prefs.setProjectPath(context, result.optString("root"))
             Prefs.setProjectVersion(context, result.optString("version"))
             Prefs.setProjectImportedAt(context, System.currentTimeMillis())
+            // 刚装上的就是最新的：把探测基线清空，否则下次打开会把「刚装的这个
+            // 版本」当成新版本再提醒一次。清空后下一次探测只重新记录、不弹窗。
+            Prefs.forgetGatewayEtags(context)
         }
         return result
     }
@@ -192,12 +195,15 @@ object GatewayBridge {
      *
      * 不用 `instanceFollowRedirects`：它只在同协议间跟随，而 gh-proxy 会把
      * 请求最终 302 到预签名的对象存储地址，个别节点还会 http/https 混跳。
+     *
+     * @param method 请求方法。探测更新时用 HEAD（只要响应头，不下载正文）。
      */
-    private fun openFollowing(rawUrl: String): HttpURLConnection {
+    private fun openFollowing(rawUrl: String, method: String = "GET"): HttpURLConnection {
         var current = rawUrl
         var hops = 0
         while (true) {
             val connection = URL(current).openConnection() as HttpURLConnection
+            connection.requestMethod = method
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
             connection.instanceFollowRedirects = false
@@ -221,6 +227,71 @@ object GatewayBridge {
                 throw IOException("HTTP $code")
             }
             return connection
+        }
+    }
+
+    /**
+     * 一次「上游有没有更新」的探测结果。
+     *
+     * @param changed 上游内容与上次记录不同（= 有新版本）；首次探测恒为 false
+     * @param url 本次真正生效的地址（空串表示三个地址全失败）
+     * @param etag 本次拿到的 ETag（空串表示没拿到）
+     * @param error 全部失败时各地址的原因，仅用于诊断
+     */
+    data class Probe(
+        val changed: Boolean,
+        val url: String,
+        val etag: String,
+        val error: String,
+    )
+
+    /**
+     * 探测上游有没有新版本：对下载地址发 HEAD，比对 ETag。
+     *
+     * 只发 HEAD、不下载正文，一次探测的流量在几百字节量级。地址列表与
+     * [PROJECT_ZIP_URLS] 完全一致——能下载的地方才谈得上检测，镜像全挂时这里
+     * 也会一起失败，不会出现「提示有更新但下不动」。
+     *
+     * ETag 按地址分开记（见 [Prefs.gatewayEtag]）：同一份代码在镜像与直连上算出
+     * 的值并不相同，混着比会一直误报。
+     */
+    fun probeLatest(context: Context, urls: List<String> = PROJECT_ZIP_URLS): Probe {
+        val failures = ArrayList<String>()
+        for ((index, url) in urls.withIndex()) {
+            val etag = try {
+                fetchEtag(url)
+            } catch (t: Throwable) {
+                failures.add("#${index + 1} ${t.message ?: t.javaClass.simpleName}")
+                null
+            }
+            if (etag.isNullOrBlank()) {
+                if (failures.size <= index) failures.add("#${index + 1} 响应里没有 ETag")
+                continue
+            }
+            val known = Prefs.gatewayEtag(context, url)
+            // 第一次见这个地址：只记录基线，不提示——没有基线时「变了」无从谈起。
+            if (known == null) {
+                Prefs.setGatewayEtag(context, url, etag)
+                return Probe(false, url, etag, "")
+            }
+            return Probe(known != etag, url, etag, "")
+        }
+        return Probe(false, "", "", failures.joinToString("；"))
+    }
+
+    /** 记下「已经提示过这个版本」，避免每次打开都弹同一个窗口。 */
+    fun rememberProbe(context: Context, probe: Probe) {
+        if (probe.url.isNotBlank() && probe.etag.isNotBlank()) {
+            Prefs.setGatewayEtag(context, probe.url, probe.etag)
+        }
+    }
+
+    private fun fetchEtag(rawUrl: String): String? {
+        val connection = openFollowing(rawUrl, method = "HEAD")
+        return try {
+            connection.getHeaderField("ETag")
+        } finally {
+            connection.disconnect()
         }
     }
 

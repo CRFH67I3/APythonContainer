@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +20,9 @@ import android.os.Message
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.JsPromptResult
@@ -72,6 +76,23 @@ class MainActivity : Activity() {
 
     /** 通知权限的请求码，只要不和别的请求码重号即可。 */
     private val notificationRequest = 7101
+
+    /**
+     * 面板里 `<input type="file">` 触发的回调。
+     *
+     * WebView 自己弹不出选择器，必须由外壳代劳；这个回调不还给页面，页面就一直
+     * 停在「等待选择文件」上，之后再点也没反应。所以每个出口（选中 / 取消 /
+     * 选择器起不来 / Activity 销毁）都必须把它消费掉。
+     */
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    /** 待保存的下载：先落缓存，等用户选好目标位置再拷过去。 */
+    private var pendingSave: PendingSave? = null
+
+    private data class PendingSave(val temp: File, val name: String)
+
+    /** 启动时的更新检测只做一次（冷启动一次），避免 onResume 反复联网。 */
+    private var launchUpdateChecked = false
 
     /** 上一次看到的通知授权状态；由 false 翻成 true 时要补发常驻通知。 */
     private var notificationAllowed = true
@@ -168,6 +189,51 @@ class MainActivity : Activity() {
             GatewayBridge.projectRoot(this) != null) {
             GatewayService.send(this, GatewayService.ACTION_START)
         }
+
+        // 「打开 App 时检查网关更新」开关打开时，冷启动探一次上游。
+        // 放在最后：探测是后台线程，不能挡住界面首帧与网关启动。
+        maybeCheckGatewayUpdate()
+    }
+
+    /**
+     * 打开 App 时探一次上游有没有新版本（开关默认关）。
+     *
+     * 只探测、不下载：命中变化才弹一个确认框，用户点「立即更新」才走
+     * [startUpdate] 那条既有的下载/解压/切指针流程。没有更新或探测失败都**静默**
+     * ——失败不打扰是刻意的：镜像偶尔抽风不该在每次启动时糊用户一脸错误。
+     */
+    private fun maybeCheckGatewayUpdate() {
+        if (launchUpdateChecked) return
+        launchUpdateChecked = true
+        if (!Prefs.updateCheckOnLaunch(this)) return
+        // 远程接入时网关在别的设备上，本机没有可比对的已装版本。
+        if (GatewayProfile.isRemote(this)) return
+        if (GatewayBridge.projectRoot(this) == null) return
+        io.execute {
+            val probe = try {
+                GatewayBridge.probeLatest(this)
+            } catch (t: Throwable) {
+                return@execute
+            }
+            if (!probe.changed) return@execute
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                showUpdateAvailable(probe)
+            }
+        }
+    }
+
+    private fun showUpdateAvailable(probe: GatewayBridge.Probe) {
+        // 先记下「提示过这一版」，用户点稍后也不会在下次启动时再被问一遍；
+        // 上游再变（ETag 变了）才会重新提示。
+        GatewayBridge.rememberProbe(this, probe)
+        val current = Prefs.projectVersion(this).ifBlank { "未知版本" }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.update_available_title)
+            .setMessage(getString(R.string.update_available_body, current))
+            .setPositiveButton(R.string.update_available_now) { _, _ -> startUpdate() }
+            .setNegativeButton(R.string.update_available_later, null)
+            .show()
     }
 
     /**
@@ -318,8 +384,22 @@ class MainActivity : Activity() {
         // 底色（页面第一帧到达之前露的那一层）统一由 applyShellColors() 设置，
         // 深浅两档只有一处出口。
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                // 面板「导出」经常是 JS 现造一个 Blob 再 a.click() 下载，这种下载
+                // 不经过 DownloadListener。装上钩子把它转成本地保存。
+                // 只在本地托管的页面上注入：脚本会调用原生保存接口，不该给远端页面。
+                if (!GatewayProfile.isRemote(this@MainActivity)) {
+                    view?.evaluateJavascript(BLOB_HOOK_JS, null)
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 swipe.isRefreshing = false
+                if (!GatewayProfile.isRemote(this@MainActivity)) {
+                    // onPageStarted 时文档可能还没建好，这里补一次（脚本自身幂等）。
+                    view?.evaluateJavascript(BLOB_HOOK_JS, null)
+                }
             }
 
             override fun onReceivedError(
@@ -338,6 +418,14 @@ class MainActivity : Activity() {
                     overlayText.text = getString(R.string.overlay_failed, error?.description ?: "")
                 }
             }
+        }
+        // 普通链接下载（面板调后端接口导出文件时走这条）。
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            startDownload(url, userAgent, contentDisposition, mimeType)
+        }
+        // 让 JS 能把内存里的 Blob 交给原生保存（见 BLOB_HOOK_JS）。
+        if (!GatewayProfile.isRemote(this)) {
+            webView.addJavascriptInterface(PanelFileBridge(), JS_BRIDGE)
         }
         installJsDialogBridge()
     }
@@ -403,6 +491,46 @@ class MainActivity : Activity() {
                 resultMsg?.sendToTarget()
                 return true
             }
+
+            /**
+             * 面板里的 `<input type="file">`（导入备份、恢复数据）走这里。
+             *
+             * WebView 没有自己的文件选择器，不接管就永远弹不出来——用户看到的是
+             * 「点导入没反应」。这里把系统的选择器拉起来，选完把 URI 回给页面，
+             * 页面那边拿到的就是一个正常的 File 对象。
+             */
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: WebChromeClient.FileChooserParams?,
+            ): Boolean {
+                if (callback == null) return false
+                // 上一次没还的回调先结掉，否则页面会一直挂着一个等待状态。
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+                // createIntent() 会带上 accept 类型与 multiple 设置；拿不到就退回通配，
+                // 宁可让用户看到全部文件，也好过把要选的文件灰掉选不中。
+                val intent = try {
+                    params?.createIntent()
+                } catch (t: Throwable) {
+                    null
+                } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                return try {
+                    startActivityForResult(
+                        Intent.createChooser(intent, getString(R.string.file_chooser_title)),
+                        REQUEST_FILE,
+                    )
+                    true
+                } catch (t: Throwable) {
+                    // 没有文件管理器时也要把回调结掉，页面才不会僵在那里。
+                    filePathCallback = null
+                    callback.onReceiveValue(null)
+                    false
+                }
+            }
         }
     }
 
@@ -434,6 +562,12 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // 回调不还回去，页面会一直挂着「等待选择文件」；Activity 都销毁了也没有
+        // 谁能再来消费它，只能在这里结掉。
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        pendingSave?.temp?.delete()
+        pendingSave = null
         ui.removeCallbacks(poller)
         io.shutdown()
         super.onDestroy()
@@ -442,10 +576,268 @@ class MainActivity : Activity() {
     @Deprecated("android.app.Activity 的旧式结果回调，避免为一个文件选择引入 androidx.activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+
+        // 面板的 <input type="file">：不管选没选中都要把回调还回去，
+        // 否则页面一直停在「等待选择文件」，之后点导入也没反应。
+        if (requestCode == REQUEST_FILE) {
+            val callback = filePathCallback
+            filePathCallback = null
+            if (callback == null) return
+            if (resultCode != RESULT_OK) {
+                callback.onReceiveValue(null)
+                return
+            }
+            val uris = collectPickedUris(data)
+            callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+            return
+        }
+
+        // 选好了保存位置：把缓存里的下载拷过去。
+        if (requestCode == REQUEST_SAVE) {
+            val pending = pendingSave
+            pendingSave = null
+            if (pending == null) return
+            commitDownload(pending, if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
+
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         // 现在只剩文件选择：手动更新的 ZIP。账号导入已经回到面板里做（OAuth）。
         if (requestCode == REQUEST_PROJECT) importProject(uri)
+    }
+
+    /** 单选取 `data`，多选取 `clipData`：两种都要收。 */
+    private fun collectPickedUris(data: Intent?): List<Uri> {
+        if (data == null) return emptyList()
+        val out = ArrayList<Uri>()
+        data.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) clip.getItemAt(i)?.uri?.let(out::add)
+        }
+        if (out.isEmpty()) data.data?.let(out::add)
+        return out
+    }
+
+    // ---------------------------------------------------------------- 面板的文件导出
+
+    /**
+     * 面板触发下载（导出备份、导出账号 JSON…）。
+     *
+     * WebView 默认什么都不做，用户看到的就是「点导出没反应」。这里分两段：
+     * 先把内容取到缓存（http(s) 走带 Cookie 的请求，`data:` 直接解码），
+     * 再让用户用系统选择器挑保存位置——不占存储权限，也不用猜下载目录。
+     */
+    private fun startDownload(url: String, userAgent: String?, disposition: String?, mimeType: String?) {
+        val name = guessFileName(url, disposition)
+        if (url.startsWith("data:", ignoreCase = true)) {
+            val payload = url.substringAfter(',', "")
+            val bytes = try {
+                android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+            } catch (t: Throwable) {
+                null
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_LONG).show()
+                return
+            }
+            stageBytes(bytes, name, mimeType)
+            return
+        }
+        if (!url.startsWith("http", ignoreCase = true)) {
+            Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, R.string.download_preparing, Toast.LENGTH_SHORT).show()
+        io.execute {
+            val temp = File(cacheDir, CACHE_DOWNLOAD)
+            try {
+                fetchToFile(url, userAgent, temp)
+            } catch (t: Throwable) {
+                temp.delete()
+                ui.post {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.download_failed, t.message ?: t.javaClass.simpleName),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return@execute
+            }
+            ui.post {
+                pendingSave = PendingSave(temp, name)
+                launchCreateDocument(name, mimeOf(name, mimeType))
+            }
+        }
+    }
+
+    /** 把内存里的字节落到缓存，再让用户挑保存位置（JS 的 Blob 导出走这条）。 */
+    private fun stageBytes(bytes: ByteArray, name: String, mimeHint: String?) {
+        io.execute {
+            val temp = File(cacheDir, CACHE_DOWNLOAD)
+            try {
+                temp.outputStream().use { it.write(bytes) }
+            } catch (t: Throwable) {
+                temp.delete()
+                ui.post {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.save_failed, t.message ?: "写入缓存失败"),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return@execute
+            }
+            ui.post {
+                pendingSave = PendingSave(temp, name)
+                launchCreateDocument(name, mimeOf(name, mimeHint))
+            }
+        }
+    }
+
+    /**
+     * 取回下载内容。
+     *
+     * 手动带 Cookie：面板的导出接口在登录态后面，不带 Cookie 会拿到 401 页面
+     * （然后被当成「文件」存下来，用户打开才发现是错的）。
+     */
+    private fun fetchToFile(url: String, userAgent: String?, target: File) {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 60_000
+        connection.instanceFollowRedirects = true
+        CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
+            connection.setRequestProperty("Cookie", it)
+        }
+        if (!userAgent.isNullOrBlank()) connection.setRequestProperty("User-Agent", userAgent)
+        try {
+            val code = connection.responseCode
+            if (code != HttpURLConnection.HTTP_OK) throw java.io.IOException("HTTP $code")
+            connection.inputStream.use { input ->
+                target.outputStream().use { out -> input.copyTo(out, 1 shl 16) }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun launchCreateDocument(name: String, mime: String) {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, name)
+        }
+        try {
+            startActivityForResult(intent, REQUEST_SAVE)
+        } catch (t: Throwable) {
+            pendingSave?.temp?.delete()
+            pendingSave = null
+            Toast.makeText(
+                this,
+                getString(R.string.save_failed, t.message ?: "没有可用的文件管理器"),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    private fun commitDownload(pending: PendingSave, target: Uri?) {
+        if (target == null) {
+            pending.temp.delete()
+            return
+        }
+        io.execute {
+            try {
+                contentResolver.openOutputStream(target)?.use { out ->
+                    pending.temp.inputStream().use { input -> input.copyTo(out, 1 shl 16) }
+                } ?: throw java.io.IOException("目标位置不可写")
+                pending.temp.delete()
+                ui.post {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.download_ok, pending.name),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            } catch (t: Throwable) {
+                pending.temp.delete()
+                ui.post {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.save_failed, t.message ?: t.javaClass.simpleName),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    /** 文件名：优先 Content-Disposition（含 RFC 5987 的 `filename*=`），否则取 URL 末段。 */
+    private fun guessFileName(url: String, disposition: String?): String {
+        disposition?.let { raw ->
+            Regex("""filename\*\s*=\s*[^']*'[^']*'([^;]+)""", RegexOption.IGNORE_CASE)
+                .find(raw)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?.let { return Uri.decode(it.trim()) }
+            Regex("""filename\s*=\s*"?([^";]+)"?""", RegexOption.IGNORE_CASE)
+                .find(raw)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?.let { return it.trim() }
+        }
+        val last = try { Uri.parse(url).lastPathSegment } catch (t: Throwable) { null }
+        return last?.takeIf { it.isNotBlank() } ?: "download"
+    }
+
+    private fun mimeOf(name: String, hint: String?): String {
+        hint?.takeIf { it.isNotBlank() && it != "application/octet-stream" }?.let { return it }
+        return when (name.substringAfterLast('.', "").lowercase()) {
+            "zip" -> "application/zip"
+            "json" -> "application/json"
+            "txt", "log" -> "text/plain"
+            "html" -> "text/html"
+            "csv" -> "text/csv"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "pdf" -> "application/pdf"
+            else -> "application/octet-stream"
+        }
+    }
+
+    /**
+     * 面板导出 Blob 时的落点。
+     *
+     * 只暴露一个 `saveBlob`：JS 把 Blob 读成 base64 传进来，这里落缓存再让用户
+     * 挑位置。接口只在本地托管时注入（见 [configureWebView]），能调到的只有
+     * 面板自己。
+     */
+    private inner class PanelFileBridge {
+        @JavascriptInterface
+        fun saveBlob(name: String, base64: String) {
+            if (base64.isBlank()) return
+            val safeName = name.ifBlank { "export.bin" }.replace('/', '_')
+            val bytes = try {
+                android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+            } catch (t: Throwable) {
+                null
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                ui.post {
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.save_failed, "内容解码失败"),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return
+            }
+            if (bytes.size > MAX_BLOB_BYTES) {
+                ui.post {
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.save_failed, "单个文件超过 ${MAX_BLOB_BYTES / (1 shl 20)} MB"),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return
+            }
+            stageBytes(bytes, safeName, null)
+        }
     }
 
     /**
@@ -816,6 +1208,10 @@ class MainActivity : Activity() {
             text = getString(R.string.settings_autostart)
             isChecked = Prefs.autoStart(this@MainActivity)
         }
+        val updateCheckSwitch = Switch(this).apply {
+            text = getString(R.string.settings_update_check)
+            isChecked = Prefs.updateCheckOnLaunch(this@MainActivity)
+        }
         val remoteSwitch = Switch(this).apply {
             text = getString(R.string.settings_remote)
             isChecked = Prefs.remote(this@MainActivity)
@@ -839,6 +1235,7 @@ class MainActivity : Activity() {
         container.addView(lanSwitch)
         container.addView(portHopSwitch)
         container.addView(autoSwitch)
+        container.addView(updateCheckSwitch)
         container.addView(remoteSwitch)
         container.addView(remoteInput)
         container.addView(remoteHint)
@@ -869,6 +1266,7 @@ class MainActivity : Activity() {
                 Prefs.setLan(this, lanSwitch.isChecked)
                 Prefs.setPortHop(this, portHopSwitch.isChecked)
                 Prefs.setAutoStart(this, autoSwitch.isChecked)
+                Prefs.setUpdateCheckOnLaunch(this, updateCheckSwitch.isChecked)
                 Prefs.setRemote(this, remoteSwitch.isChecked)
                 Prefs.setRemoteBase(this, normalised)
                 if (changed || remoteChanged) {
@@ -1134,9 +1532,84 @@ class MainActivity : Activity() {
         private const val MENU_ABOUT = 9
         private const val MENU_EXIT = 10
         private const val MENU_KEEPALIVE = 12
-private const val MENU_OPEN_BROWSER = 13
+        private const val MENU_OPEN_BROWSER = 13
 
-/** 本容器的仓库地址（关于页展示；点它用浏览器打开）。 */
-private const val REPO_URL = "https://github.com/CRFH67I3/APythonContainer"
+        /** 本容器的仓库地址（关于页展示；点它用浏览器打开）。 */
+        private const val REPO_URL = "https://github.com/CRFH67I3/APythonContainer"
+
+        /** 面板 `<input type="file">` 的选择器请求码。 */
+        private const val REQUEST_FILE = 1003
+        /** 导出时选保存位置的请求码。 */
+        private const val REQUEST_SAVE = 1004
+        /** 导出内容先落这个缓存文件，选好位置再拷走。 */
+        private const val CACHE_DOWNLOAD = "panel-download.tmp"
+        /** JS 侧的入口名，与 [BLOB_HOOK_JS] 里的调用必须一致。 */
+        private const val JS_BRIDGE = "APyFiles"
+        /** 单个 Blob 导出的上限：base64 走一遍字符串，太大容易把页面撑爆。 */
+        private const val MAX_BLOB_BYTES = 64 * 1024 * 1024
+
+        /**
+         * 把面板里「JS 现造 Blob 再 a.click()」的下载接回原生。
+         *
+         * 这类下载不经过 DownloadListener（URL 是 `blob:`，WebView 没有对应的
+         * 网络请求），面板的导出按钮因此完全没反应。钩子做两件事：
+         *   1. 记住 createObjectURL 生成的每个 Blob，才能按 URL 反查内容；
+         *   2. 在捕获阶段拦下带 download 属性的 `<a>`，把 Blob 读成 base64 交给原生。
+         * 幂等（`__apyFileHook` 标记），重复注入无副作用。
+         */
+        private val BLOB_HOOK_JS = """
+            (function () {
+              if (window.__apyFileHook) { return; }
+              window.__apyFileHook = true;
+              var blobs = {};
+              var origCreate = URL.createObjectURL;
+              if (origCreate) {
+                URL.createObjectURL = function (b) {
+                  var u = origCreate.call(URL, b);
+                  try { blobs[u] = b; } catch (e) {}
+                  return u;
+                };
+              }
+              function bridge(name, data) {
+                try {
+                  if (window.APyFiles && window.APyFiles.saveBlob) {
+                    window.APyFiles.saveBlob(name, data);
+                  }
+                } catch (e) {}
+              }
+              function sendBlob(blob, name) {
+                try {
+                  var reader = new FileReader();
+                  reader.onload = function () {
+                    var s = String(reader.result || '');
+                    var comma = s.indexOf(',');
+                    if (comma < 0) { return; }
+                    bridge(name, s.slice(comma + 1));
+                  };
+                  reader.readAsDataURL(blob);
+                } catch (e) {}
+              }
+              document.addEventListener('click', function (ev) {
+                var el = ev.target;
+                while (el && el.tagName !== 'A') { el = el.parentNode; }
+                if (!el || !el.getAttribute) { return; }
+                if (!el.hasAttribute('download')) { return; }
+                var href = el.getAttribute('href') || '';
+                var name = el.getAttribute('download') || 'export.bin';
+                if (href.indexOf('blob:') === 0 && blobs[href]) {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  sendBlob(blobs[href], name);
+                } else if (href.indexOf('data:') === 0) {
+                  var comma = href.indexOf(',');
+                  if (comma > 0) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    bridge(name, href.slice(comma + 1));
+                  }
+                }
+              }, true);
+            })();
+        """.trimIndent()
     }
 }

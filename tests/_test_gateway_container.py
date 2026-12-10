@@ -325,5 +325,138 @@ class LiveArchiveTests(unittest.TestCase):
                 self.assertEqual(CONTRACT["port"], result["default_port"])
 
 
+class LaunchUpdateCheckTests(unittest.TestCase):
+    """打开 App 时检测网关更新：开关、探测方式、基线维护。
+
+    这条链路的价值全在「不打扰」上——没更新要静默、失败也要静默，否则每次
+    启动都糊一个错误框。所以除了「有没有这个功能」，更要钉住默认关与静默。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prefs = read(os.path.join(JAVA, "Prefs.kt"))
+        cls.bridge = read(os.path.join(JAVA, "GatewayBridge.kt"))
+        cls.main = read(os.path.join(JAVA, "MainActivity.kt"))
+        cls.strings = read(STRINGS)
+        cls.core_paths = read(os.path.join(SWIFT, "CorePaths.swift"))
+        cls.project_bridge = read(os.path.join(SWIFT, "ProjectBridge.swift"))
+        cls.root_vc = read(os.path.join(SWIFT, "RootViewController.swift"))
+
+    def test_switch_defaults_off_on_both_shells(self):
+        # 联网行为默认关：与仓库「行为变更给开关、默认关」的口径一致。
+        self.assertIn("getBoolean(KEY_UPDATE_CHECK, false)", self.prefs)
+        self.assertIn("fun updateCheckOnLaunch(", self.prefs)
+        self.assertIn("fun setUpdateCheckOnLaunch(", self.prefs)
+        self.assertIn("bool(forKey: updateCheckKey)", self.core_paths)
+        self.assertIn("var updateCheckOnLaunch: Bool", self.core_paths)
+
+    def test_switch_is_wired_into_settings(self):
+        self.assertIn('name="settings_update_check"', self.strings)
+        self.assertIn("Prefs.setUpdateCheckOnLaunch(this, updateCheckSwitch.isChecked)", self.main)
+        self.assertIn("Prefs.updateCheckOnLaunch(this)", self.main)
+        # iOS 没有独立设置页，开关放在菜单里。
+        self.assertIn('Settings.updateCheckOnLaunch.toggle()', self.root_vc)
+
+    def test_probe_is_head_only_and_keyed_by_url(self):
+        # 只发 HEAD：正文一个字节都不下，才算「轻量探测」。
+        self.assertIn('openFollowing(rawUrl, method = "HEAD")', self.bridge)
+        self.assertIn("getHeaderField(\"ETag\")", self.bridge)
+        self.assertIn("fun probeLatest(", self.bridge)
+        # ETag 按地址分开存：三个地址的 ETag 由不同服务端算，混比会一直误报。
+        self.assertIn("fun gatewayEtag(", self.prefs)
+        self.assertIn("ETAG_PREFIX", self.prefs)
+        # 首次探测只记录基线、不提示。
+        self.assertIn("Probe(false, url, etag", self.bridge)
+
+    def test_baseline_is_reset_after_a_successful_install(self):
+        # 刚装上的就是最新的；不清基线，下次启动会把「刚装的」当新版本再提醒。
+        self.assertIn("Prefs.forgetGatewayEtags(context)", self.bridge)
+        self.assertIn("Settings.forgetGatewayEtags()", self.project_bridge)
+        body = self.bridge[self.bridge.index("fun installProject("):]
+        body = body[: body.index("\n    }")]
+        self.assertIn("forgetGatewayEtags", body)
+
+    def test_missing_update_stays_silent(self):
+        body = self.main[self.main.index("private fun maybeCheckGatewayUpdate()"):]
+        body = body[: body.index("\n    private fun showUpdateAvailable(")]
+        # 没有任何提示分支：不 changed 就直接返回。
+        self.assertIn("if (!probe.changed) return@execute", body)
+        self.assertNotIn("Toast", body)
+        self.assertNotIn("AlertDialog", body)
+        # iOS 同样：probe 没变就直接 return，不弹窗。
+        ios_body = self.root_vc[self.root_vc.index("private func maybeCheckGatewayUpdate()"):]
+        ios_body = ios_body[: ios_body.index("\n    private func showUpdateAvailable(")]
+        self.assertIn("guard probe.changed else { return }", ios_body)
+
+    def test_update_prompt_reuses_the_import_flow(self):
+        body = self.main[self.main.index("private fun showUpdateAvailable("):]
+        body = body[: body.index("\n    /**")]
+        # 提示里点「立即更新」必须走既有那条，不许另写一套下载。
+        self.assertIn("startUpdate()", body)
+        self.assertIn("GatewayBridge.rememberProbe(this, probe)", body)
+        for name in ("update_available_title", "update_available_body",
+                     "update_available_now", "update_available_later"):
+            self.assertIn('name="%s"' % name, self.strings)
+
+
+class PanelFileTests(unittest.TestCase):
+    """面板的文件导入 / 导出：WebView 本身既不弹选择器也不落盘，必须由外壳补齐。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.main = read(os.path.join(JAVA, "MainActivity.kt"))
+        cls.strings = read(STRINGS)
+        cls.root_vc = read(os.path.join(SWIFT, "RootViewController.swift"))
+        cls.panel_files = read(os.path.join(SWIFT, "PanelFiles.swift"))
+
+    # ---- 导入：<input type="file">
+
+    def test_android_file_chooser_is_forwarded_to_the_page(self):
+        self.assertIn("override fun onShowFileChooser(", self.main)
+        self.assertIn("WebChromeClient.FileChooserParams", self.main)
+        self.assertIn("REQUEST_FILE", self.main)
+        # 取消也必须把回调还回去，否则页面停在「等待选择文件」。
+        self.assertIn("callback.onReceiveValue(null)", self.main)
+        self.assertIn('name="file_chooser_title"', self.strings)
+
+    def test_ios_file_chooser_is_forwarded_to_the_page(self):
+        self.assertIn("runOpenPanelWith parameters: WKOpenPanelParameters", self.root_vc)
+        self.assertIn("pendingOpenPanel", self.root_vc)
+        # 取消分支同样要还 nil。
+        self.assertIn("func documentPickerWasCancelled(", self.root_vc)
+
+    # ---- 导出：下载
+
+    def test_android_download_listener_saves_through_saf(self):
+        self.assertIn("webView.setDownloadListener {", self.main)
+        self.assertIn("Intent.ACTION_CREATE_DOCUMENT", self.main)
+        self.assertIn("REQUEST_SAVE", self.main)
+        # 面板的导出接口在登录态后面，不带 Cookie 会存下一个 401 页面。
+        self.assertIn("CookieManager.getInstance().getCookie(url)", self.main)
+        for name in ("download_ok", "download_failed", "save_failed"):
+            self.assertIn('name="%s"' % name, self.strings)
+
+    def test_android_blob_downloads_are_bridged(self):
+        # blob: 不经过 DownloadListener，只能靠注入钩子 + JS 接口。
+        self.assertIn("addJavascriptInterface(PanelFileBridge(), JS_BRIDGE)", self.main)
+        self.assertIn("@JavascriptInterface", self.main)
+        self.assertIn("URL.createObjectURL", self.main)
+        self.assertIn("export.bin", self.main)
+        # 只给本地托管的页面注入，远程页面拿不到这个接口。
+        self.assertIn("if (!GatewayProfile.isRemote(this)) {", self.main)
+
+    def test_ios_downloads_are_saved_to_files(self):
+        self.assertIn("decidePolicyFor navigationAction", self.root_vc)
+        self.assertIn("navigationAction.shouldPerformDownload", self.root_vc)
+        self.assertIn("canShowMIMEType", self.root_vc)
+        self.assertIn("extension RootViewController: WKDownloadDelegate", self.root_vc)
+        self.assertIn("UIDocumentPickerViewController(forExporting:", self.root_vc)
+        # Blob 导出走 message handler。
+        self.assertIn("extension RootViewController: WKScriptMessageHandler", self.root_vc)
+        self.assertIn("PanelFiles.writeTemp(name:", self.root_vc)
+        self.assertIn("window.webkit.messageHandlers.apySave", self.panel_files)
+        self.assertIn("static let handlerName = \"apySave\"", self.panel_files)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

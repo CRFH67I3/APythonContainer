@@ -142,6 +142,37 @@ enum Settings {
         get { UserDefaults.standard.double(forKey: projectImportedAtKey) }
         set { UserDefaults.standard.set(newValue, forKey: projectImportedAtKey) }
     }
+
+    // MARK: - 打开 App 时检测网关更新（与 Android 的同名开关同义）
+
+    private static let updateCheckKey = "hub.updateCheckOnLaunch"
+    private static let etagPrefix = "hub.etag:"
+
+    /// 打开 App 时向上游探一次有没有新版本。默认关：这是一次联网行为，
+    /// 而且首装之前没有可比对的基线。
+    static var updateCheckOnLaunch: Bool {
+        get { UserDefaults.standard.bool(forKey: updateCheckKey) }
+        set { UserDefaults.standard.set(newValue, forKey: updateCheckKey) }
+    }
+
+    /// 上一次见到的上游 ETag，按下载地址分开存。
+    /// 三个地址由不同服务端算 ETag，同一份代码拿到的值不同，混着比会一直误报。
+    static func gatewayEtag(_ url: String) -> String? {
+        UserDefaults.standard.string(forKey: etagPrefix + url)
+    }
+
+    static func setGatewayEtag(_ url: String, _ etag: String) {
+        UserDefaults.standard.set(etag, forKey: etagPrefix + url)
+    }
+
+    /// 导入/更新成功后清空全部基线：刚装上的就是最新的，不清会在下次启动
+    /// 把「刚装这个版本」当成新版本再提醒一次。
+    static func forgetGatewayEtags() {
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(etagPrefix) {
+            defaults.removeObject(forKey: key)
+        }
+    }
 }
 
 enum PortProbe {

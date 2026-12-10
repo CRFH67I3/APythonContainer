@@ -11,7 +11,19 @@ import WebKit
 final class RootViewController: UIViewController {
 
     private let paths = CorePaths.resolve()
-    private let webView = WKWebView(frame: .zero)
+    /// 面板的导出钩子要挂在 configuration 上，所以 webView 不能再用默认配置直接 init。
+    private lazy var webView: WKWebView = {
+        let controller = WKUserContentController()
+        // 面板「导出」常是 JS 造 Blob 再 a.click()，不经过任何下载委托，
+        // 只能靠这段钩子把内容接回原生（见 PanelFiles）。
+        controller.addUserScript(WKUserScript(source: PanelFiles.hookJS,
+                                              injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true))
+        controller.add(WeakScriptMessageHandler(self), name: PanelFiles.handlerName)
+        let config = WKWebViewConfiguration()
+        config.userContentController = controller
+        return WKWebView(frame: .zero, configuration: config)
+    }()
     private let statusDot = UIView()
     private let statusLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -35,6 +47,16 @@ final class RootViewController: UIViewController {
     private var lastRunning = false
     private var lastNote = "正在启动"
 
+    /// 打开 App 时的更新检测只做一次（冷启动一次），避免反复联网。
+    private var launchUpdateChecked = false
+
+    /// 面板 `<input type="file">` 弹选择器时挂起的回调；选完/取消都要还回去，
+    /// 否则页面会一直停在「等待选择文件」。
+    private var pendingOpenPanel: (([URL]?) -> Void)?
+
+    /// 系统下载（面板走 http 导出）落盘的目标，下载完成后再交给「存储到文件」。
+    private var lastDownloadTarget: URL?
+
     /// 面板与 API 地址统一由 GatewayProfile 给出：面板 `/`、探活 `/health`
     /// （本机与远程同路径）。
     private var baseURL: String { GatewayProfile.panelBase }
@@ -48,6 +70,43 @@ final class RootViewController: UIViewController {
         wireBackgroundKeepAlive()
         startGateway()
         startPolling()
+        // 「打开 App 时检查网关更新」开关打开时，冷启动探一次上游。
+        maybeCheckGatewayUpdate()
+    }
+
+    // MARK: - 打开 App 时检测网关更新
+
+    /// 只探测、不下载：命中变化才弹确认框，用户点「立即更新」才走既有的
+    /// 下载/解压/换指针流程。没有更新或探测失败都**静默**——镜像偶尔抽风
+    /// 不该在每次启动时糊用户一脸错误。
+    private func maybeCheckGatewayUpdate() {
+        guard !launchUpdateChecked else { return }
+        launchUpdateChecked = true
+        guard Settings.updateCheckOnLaunch else { return }
+        // 远程接入时网关在别的设备上，本机没有可比对的已装版本。
+        guard !GatewayProfile.remote else { return }
+        guard ProjectBridge.currentRoot != nil else { return }
+        Task { [weak self] in
+            let probe = await ProjectBridge.probeLatest()
+            guard probe.changed else { return }
+            await MainActor.run { self?.showUpdateAvailable(probe) }
+        }
+    }
+
+    private func showUpdateAvailable(_ probe: ProjectBridge.Probe) {
+        // 先记下「提示过这一版」：点稍后也不会在下次启动时再被问一遍，
+        // 上游再变（ETag 变了）才会重新提示。
+        ProjectBridge.remember(probe)
+        let current = Settings.projectVersion.isEmpty ? "未知版本" : Settings.projectVersion
+        let alert = UIAlertController(
+            title: "发现网关新版本",
+            message: "上游网关有新版本可用。\n\n当前已安装：\(current)\n\n是否现在更新？更新只会替换网关代码，账号与配置数据不受影响。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "立即更新", style: .default) { [weak self] _ in
+            self?.autoImportProject(update: true)
+        })
+        alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
+        presentPanelDialog(alert)
     }
 
     /// 系统深浅变化：外壳由 UIKit 自动换色，页面里的面板也要补一次。
@@ -481,6 +540,17 @@ final class RootViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: "自动更新", style: .default) { [weak self] _ in
             self?.autoImportProject(update: ProjectBridge.currentRoot != nil)
         })
+        // 打开 App 时检测网关更新：默认关，这里做开关（iOS 没有独立的设置页）。
+        let checkTitle = Settings.updateCheckOnLaunch
+            ? "关闭「打开时检查更新」"
+            : "开启「打开时检查更新」"
+        sheet.addAction(UIAlertAction(title: checkTitle, style: .default) { [weak self] _ in
+            guard let self else { return }
+            Settings.updateCheckOnLaunch.toggle()
+            self.toast(Settings.updateCheckOnLaunch
+                       ? "已开启：下次打开 App 会检查网关有没有更新"
+                       : "已关闭：不再自动检查网关更新")
+        })
         sheet.addAction(UIAlertAction(title: "在浏览器中打开", style: .default) { [weak self] _ in
             guard self != nil else { return }
             // 与 Android 一致：本机是 127.0.0.1:<实际端口>，远程接入时指向那台设备。
@@ -636,6 +706,16 @@ final class RootViewController: UIViewController {
         let alert = UIAlertController(title: "出错了", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好", style: .default))
         present(alert, animated: true)
+    }
+
+    /// 用系统的「存储到文件」把导出内容交给用户挑位置。
+    ///
+    /// 不设 delegate：这里只是「导出」，设了会和「选择网关 ZIP」共用同一个
+    /// 回调，把导出的文件当成项目包去解压。
+    private func presentExport(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: true)
+        present(picker, animated: true)
     }
 
     /// 后台保持设置页：持续后台处理 + 锁屏/灵动岛实时活动三个开关。
@@ -885,8 +965,34 @@ extension RootViewController: WKUIDelegate {
         return nil
     }
 
+    /// 面板里的 `<input type="file">`（导入备份、恢复数据）走这里。不接管就永远
+    /// 弹不出选择器，用户看到的就是「点导入没反应」。
+    ///
+    /// 注意可用性：当前 SDK（Xcode 26 / iOS 26）把 `WKOpenPanelParameters` 标成了
+    /// iOS 18.4+，而本工程的部署目标是 15.0，所以只能给整个方法加门禁。后果是
+    /// **iOS 18.4 以下拿不到面板里的文件导入**——但那些系统在这次改动之前本来也
+    /// 没有（WKWebView 默认不弹选择器），所以不是回退，只是老系统享受不到新能力。
+    /// 导出（下载 / Blob）不受影响，走的是另一套委托。
+    @available(iOS 18.4, *)
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        // 上一次没还的回调先结掉，避免堆着。
+        pendingOpenPanel?(nil)
+        pendingOpenPanel = completionHandler
+        // 不限定类型：面板的导入框可能只要 .zip 或 .json，但不同来源报的 MIME
+        // 并不统一，限定后一部分文件会直接灰掉选不中；选中后由面板自己校验。
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
     /// 同一个时刻只允许一个弹窗，避免「already presenting」把 JS 回调卡死。
-    private func presentPanelDialog(_ alert: UIAlertController) {
+    fileprivate func presentPanelDialog(_ alert: UIAlertController) {
         DispatchQueue.main.async {
             if let presented = self.presentedViewController, !presented.isBeingDismissed {
                 presented.dismiss(animated: false) { self.present(alert, animated: true) }
@@ -926,13 +1032,131 @@ extension RootViewController: WKNavigationDelegate {
         Diagnostics.shared.note("web content process terminated")
         reloadDashboard()
     }
+
+    // MARK: - 下载（面板走 http 导出时把导航变成下载）
+
+    /// 带 `download` 属性的链接、或后端用 `Content-Disposition: attachment`
+    /// 返回的响应，WKWebView 默认当页面打开——先白屏、再什么都没存下来。
+    /// 这两条策略把它转成下载，交给 WKDownloadDelegate 落盘。
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if #available(iOS 14.5, *), navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        // 不能就地显示的类型（zip / json / octet-stream）一律当下载。
+        if #available(iOS 14.5, *), !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    @available(iOS 14.5, *)
+    func webView(
+        _ webView: WKWebView,
+        navigationAction: WKNavigationAction,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
+    }
+
+    @available(iOS 14.5, *)
+    func webView(
+        _ webView: WKWebView,
+        navigationResponse: WKNavigationResponse,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
+    }
 }
 
 extension RootViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController,
                         didPickDocumentsAt urls: [URL]) {
+        // 同一个 delegate 服务两种选择器：面板的文件输入，或「手动更新」选网关 ZIP。
+        if let handler = pendingOpenPanel {
+            pendingOpenPanel = nil
+            // 面板要的是「选中了什么」，取消时必须回 nil，否则页面会一直等。
+            handler(urls.isEmpty ? nil : urls)
+            return
+        }
         guard let url = urls.first else { return }
         // asCopy: true 时拿到的是临时副本，直接用即可。
         applyImportedZip(url, update: ProjectBridge.currentRoot != nil)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        // 取消也要把回调还回去，不然 `<input type=file>` 之后再点就没反应。
+        if let handler = pendingOpenPanel {
+            pendingOpenPanel = nil
+            handler(nil)
+        }
+    }
+}
+
+// MARK: - 面板的文件导入 / 导出
+
+extension RootViewController: WKScriptMessageHandler {
+
+    /// 面板导出 Blob 时从这里进来（见 PanelFiles.hookJS）。
+    func userContentController(
+        _ controller: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == PanelFiles.handlerName,
+              let body = message.body as? [String: Any],
+              let data = body["data"] as? String else { return }
+        let name = (body["name"] as? String) ?? "export.bin"
+        guard let url = PanelFiles.writeTemp(name: name, base64: data) else {
+            presentError("导出失败：内容无法解码，或文件超过 64 MB")
+            return
+        }
+        presentExport([url])
+    }
+}
+
+extension RootViewController: WKDownloadDelegate {
+
+    /// 面板走 http 导出时，WKWebView 会把响应变成下载；落盘到临时目录，
+    /// 下载完成后再弹「存储到文件」让用户挑位置。
+    @available(iOS 14.5, *)
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let trimmed = suggestedFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safe = (trimmed.isEmpty ? "download" : trimmed)
+            .replacingOccurrences(of: "/", with: "_")
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(safe)
+        try? FileManager.default.removeItem(at: target)
+        lastDownloadTarget = target
+        completionHandler(target)
+    }
+
+    @available(iOS 14.5, *)
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let target = lastDownloadTarget else { return }
+        lastDownloadTarget = nil
+        presentExport([target])
+    }
+
+    @available(iOS 14.5, *)
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        lastDownloadTarget = nil
+        presentError("下载失败：\(error.localizedDescription)")
     }
 }
