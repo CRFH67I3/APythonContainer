@@ -29,15 +29,39 @@ enum ProjectBridge {
         guard let root = currentRoot else {
             return ["ok": false, "error": "还没有导入网关项目"]
         }
+        // 同一处自举：关于页可能在网关还没起来时就读版本号。
+        // 自举失败就退回「读不到」，不要让整页打不开。
+        try? ensureRuntime()
         return call("describe", ["core": root]) ?? ["ok": false, "error": "describe 调用失败"]
     }
 
     static let defaultPort = 8788
 
+    // MARK: - 运行时自举
+
+    /// 确保解释器已初始化，再调用 Python。
+    ///
+    /// 必须由每个「要进 Python」的入口自己调用，不能依赖 `RootViewController`
+    /// 的启动顺序：首次安装时 `startGateway()` 会因为「还没有项目」提前返回、
+    /// 从不 bootstrap，而解压 ZIP 恰恰要进 Python（`wb_hub_ios.install`）。
+    /// 于是形成一个死锁——安装要 Python，Python 只在装好之后才初始化——用户
+    /// 点「自动更新」只会看到「Python 解释器尚未初始化」，永远装不上。
+    ///
+    /// `bootstrap` 内部幂等（`initialized` 为真就直接返回），所以这里可以无脑调。
+    /// 没导入过项目时 core 路径只有包内 `app/`，正好是 `wb_hub_ios.py` 所在处，
+    /// 够用来解压；装好之后由下次启动按新路径重新 bootstrap。
+    private static func ensureRuntime() throws {
+        let paths = CorePaths.resolve()
+        try PyBridge.shared.bootstrap(
+            corePaths: searchPaths(bundleCore: paths.bundleCore))
+    }
+
     // MARK: - 导入
 
     /// 把一份 ZIP 解到沙盒并切换指针。成功返回项目信息。
     static func install(zipURL: URL) throws -> [String: Any] {
+        // 先确保解释器可用：首次安装时没有任何东西替我们 bootstrap 过。
+        try ensureRuntime()
         let paths = CorePaths.resolve()
         let payload: [String: Any] = ["zip": zipURL.path, "data": paths.data]
         guard let result = call("install", payload) else {

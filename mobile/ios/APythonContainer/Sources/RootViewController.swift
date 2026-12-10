@@ -680,25 +680,38 @@ final class RootViewController: UIViewController {
     }
 
     /// 导入完成后统一切指针、提示重开、重启网关。
+    ///
+    /// 解压在后台线程做：`ProjectBridge.install` 里要先 bootstrap 解释器（首次安装
+    /// 时尤其耗时），再解一个十几 MB 的 ZIP。这两步都放在主线程会把界面卡住，
+    /// 用户看到的是「点了一直不动」。
     func applyImportedZip(_ zip: URL, update: Bool) {
-        do {
-            let info = try ProjectBridge.install(zipURL: zip)
-            let version = info["version"] as? String ?? "未知"
-            statusLabel.text = "已导入 \(version)"
-            spinner.stopAnimating()
-            let alert = UIAlertController(
-                title: update ? "更新完成" : "导入完成",
-                message: "已安装网关 \(version)。\n\n新代码需要重开 App 才会生效——关闭本 App 后重新打开即可。",
-                preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "去重启", style: .default) { _ in
-                exit(0)
-            })
-            alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
-            present(alert, animated: true)
-        } catch {
-            spinner.stopAnimating()
-            statusLabel.text = "导入失败"
-            presentError(error.localizedDescription)
+        spinner.startAnimating()
+        statusLabel.text = "正在安装…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let info = try ProjectBridge.install(zipURL: zip)
+                let version = info["version"] as? String ?? "未知"
+                DispatchQueue.main.async {
+                    self.statusLabel.text = "已导入 \(version)"
+                    self.spinner.stopAnimating()
+                    let alert = UIAlertController(
+                        title: update ? "更新完成" : "导入完成",
+                        message: "已安装网关 \(version)。\n\n新代码需要重开 App 才会生效——关闭本 App 后重新打开即可。",
+                        preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "去重启", style: .default) { _ in
+                        exit(0)
+                    })
+                    alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
+                    self.present(alert, animated: true)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.spinner.stopAnimating()
+                    self.statusLabel.text = "导入失败"
+                    self.presentError(error.localizedDescription)
+                }
+            }
         }
     }
 

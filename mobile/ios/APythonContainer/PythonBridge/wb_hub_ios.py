@@ -44,6 +44,26 @@ def _runtime(core, data):
     return runtime
 
 
+def sync_path(raw):
+    """把一组目录前置到 `sys.path`（幂等），供 Swift 侧在解释器已初始化后调用。
+
+    为什么需要它：解释器只能 `Py_Initialize` 一次，而**首次安装**时项目目录
+    还不存在——那时 `PYTHONPATH` 里只有包内 `app/`。装好之后如果不把新目录补进
+    `sys.path`，当前进程就 import 不到 `wb_proxy`（表现为「找不到 wb_proxy.py」，
+    用户以为安装失败）。这里只调路径、不重载已加载模块：iOS 的策略仍是「新代码
+    下次启动生效」，本函数只保证本进程能找到新目录。
+    """
+    payload = _payload(raw)
+    paths = payload.get("paths") or []
+    for path in reversed([p for p in paths if p]):
+        while path in sys.path:
+            sys.path.remove(path)
+        sys.path.insert(0, path)
+    import importlib
+    importlib.invalidate_caches()
+    return {"ok": True, "paths": list(paths)}
+
+
 def _arm_faulthandler(data):
     """把解释器级崩溃（段错误、abort、栈溢出）写到单独的日志文件。
 

@@ -56,24 +56,38 @@ final class PyBridge {
     private func bootstrapSerial(corePaths: [String]) throws {
         lock.lock()
         defer { lock.unlock() }
-        if initialized { return }
 
         let resources = Bundle.main.resourcePath ?? ""
         let pythonHome = resources + "/python"
         guard let stdlib = Self.locateStdlib(pythonHome) else {
             throw BridgeError.missingStdlib
         }
+        let dynload = stdlib + "/lib-dynload"
+        // corePaths 可能有多项：导入过项目时是「项目目录 + 包内桥接层目录」，
+        // 且项目目录必须排在前面，这样同名模块优先用用户导入的那份。
+        let paths = ([stdlib, dynload] + corePaths).filter { !$0.isEmpty }
+        let joined = paths.joined(separator: ":")
+
+        if initialized {
+            // 解释器只能初始化一次，但**搜索路径会变**：首次安装完成后项目目录
+            // 才出现，而那时解释器早已按「只有包内 app/」的旧路径起来了。
+            // 不在这里同步 `sys.path`，装好的网关就 import 不到（表现为
+            // 「找不到 wb_proxy.py」，用户以为安装失败）。
+            //
+            // 只做路径覆盖、不重置已加载模块：iOS 的策略是「新代码下次启动生效」，
+            // 这里的目的是让**当前进程**能 import 到新目录，而不是热替换模块。
+            setenv("PYTHONPATH", joined, 1)
+            syncSysPath(paths)
+            return
+        }
+
         guard let frameworks = Bundle.main.privateFrameworksPath,
               FileManager.default.fileExists(atPath: frameworks + "/Python.framework") else {
             throw BridgeError.missingFramework
         }
 
-        let dynload = stdlib + "/lib-dynload"
         setenv("PYTHONHOME", pythonHome, 1)
-        // corePaths 可能有多项：导入过项目时是「项目目录 + 包内桥接层目录」，
-        // 且项目目录必须排在前面，这样同名模块优先用用户导入的那份。
-        let paths = ([stdlib, dynload] + corePaths).filter { !$0.isEmpty }
-        setenv("PYTHONPATH", paths.joined(separator: ":"), 1)
+        setenv("PYTHONPATH", joined, 1)
         setenv("PYTHONDONTWRITEBYTECODE", "1", 1)
         setenv("PYTHONUNBUFFERED", "1", 1)
         setenv("PYTHONUTF8", "1", 1)
@@ -85,6 +99,16 @@ final class PyBridge {
         // 此后每次调用都必须 PyGILState_Ensure / Release。
         _ = PyEval_SaveThread()
         initialized = true
+    }
+
+    /// 把最新的一组路径前置到 `sys.path`（幂等）。
+    ///
+    /// 用来覆盖「解释器已初始化、但 core 目录后来才出现」的情况。走 Python 侧的
+    /// `wb_hub_ios.sync_path`：`invoke` 只会调该模块里已有的函数，不能直接 exec。
+    private func syncSysPath(_ paths: [String]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["paths": paths]),
+              let argument = String(data: data, encoding: .utf8) else { return }
+        _ = invoke("sync_path", argument)
     }
 
     /// 在包内 `python/lib/` 下找 `python3.x`（取最高版本，且必须含 os.py）。

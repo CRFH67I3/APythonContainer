@@ -399,6 +399,56 @@ class LaunchUpdateCheckTests(unittest.TestCase):
             self.assertIn('name="%s"' % name, self.strings)
 
 
+class IosRuntimeBootstrapTests(unittest.TestCase):
+    """iOS 首次安装的死锁回归。
+
+    历史故障：`startGateway()` 因为「还没有项目」提前返回、从不 bootstrap，
+    而解压 ZIP 要进 Python（`wb_hub_ios.install`），于是点「自动更新」只会看到
+    「Python 解释器尚未初始化」，永远装不上。安装入口必须自己保证解释器可用。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.project_bridge = read(os.path.join(SWIFT, "ProjectBridge.swift"))
+        cls.py_bridge = read(os.path.join(SWIFT, "PyBridge.swift"))
+        cls.root_vc = read(os.path.join(SWIFT, "RootViewController.swift"))
+        cls.hub = read(os.path.join(ROOT, "mobile", "ios", "APythonContainer",
+                                    "PythonBridge", "wb_hub_ios.py"))
+
+    def test_install_bootstraps_before_calling_python(self):
+        # install 必须在 call("install") 之前确保解释器就绪。
+        body = self.project_bridge[self.project_bridge.index("static func install("):]
+        body = body[: body.index("\n    }")]
+        self.assertIn("try ensureRuntime()", body,
+                      "iOS 首次安装会死在「解释器尚未初始化」上")
+        self.assertLess(body.index("ensureRuntime()"), body.index('call("install"'))
+
+    def test_runtime_self_heals_without_a_project(self):
+        # 没导入项目时 core 路径只有包内 app/，那也是 wb_hub_ios.py 所在处。
+        self.assertIn("private static func ensureRuntime()", self.project_bridge)
+        self.assertIn("searchPaths(bundleCore: paths.bundleCore)", self.project_bridge)
+        # projectInfo 同样要自举（关于页可能在网关没起来时读版本号）。
+        info = self.project_bridge[self.project_bridge.index("static func projectInfo()"):]
+        info = info[: info.index("\n    }")]
+        self.assertIn("ensureRuntime()", info)
+
+    def test_core_paths_are_resynced_after_late_install(self):
+        # 解释器只初始化一次，但项目目录是「之后才出现」的：必须能把新路径补进
+        # sys.path，否则当前进程 import 不到 wb_proxy。
+        self.assertIn("syncSysPath(paths)", self.py_bridge)
+        self.assertIn('invoke("sync_path", argument)', self.py_bridge)
+        self.assertIn("def sync_path(raw)", self.hub)
+        # 且不能靠 exec 硬塞代码（invoke 只调模块里已有的函数）。
+        self.assertNotIn('invoke("exec"', self.py_bridge)
+
+    def test_unzip_is_off_the_main_thread(self):
+        # bootstrap + 解压十几 MB 的 ZIP 都在主线程会把界面卡死。
+        body = self.root_vc[self.root_vc.index("func applyImportedZip("):]
+        body = body[: body.index("\n    private func presentError(")]
+        self.assertIn("DispatchQueue.global", body)
+        self.assertIn("DispatchQueue.main.async", body)
+
+
 class PanelFileTests(unittest.TestCase):
     """面板的文件导入 / 导出：WebView 本身既不弹选择器也不落盘，必须由外壳补齐。"""
 
