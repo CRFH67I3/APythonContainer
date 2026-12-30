@@ -700,7 +700,8 @@ class BundledGoGatewayTests(unittest.TestCase):
 
     def test_android_patch_script_is_idempotent(self):
         for token in ("disk_lock_unix.go", "linux || darwin || android",
-                      "launcher_android.go", "goBuildRef"):
+                      "launcher_nonandroid.go", "launcher_android.go",
+                      "(linux || darwin) && !android", "goBuildRef"):
             self.assertIn(token, self.patch)
 
 
