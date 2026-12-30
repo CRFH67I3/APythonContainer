@@ -7,12 +7,15 @@ name: upstream-go-watch
 # （backend / frontend / docs …）变了不构建——那些由 App 的「导入 ZIP」热更新覆盖。
 #
 # 流程：
-#   1. 用 GitHub API 比较上次基线与上游 main 的 `gateway/**`。
-#   2. 有变动：把上游 `gateway/` 同步进本仓库并提交（触发 push build）。
-#   3. 更新基线 variable WB_UPSTREAM_GO_SHA；未变只更基线、不构建。
+#   1. 读取上次基线（artifact `upstream-go-watch-state` 里的 base_sha）。
+#   2. GitHub API 比较 base..HEAD 的 `gateway/**`：
+#        - 没变 → 只更新基线 artifact，不构建；
+#        - 变了 → 同步上游 gateway/ 到本仓库并提交，然后 workflow_dispatch
+#          触发 mobile-android 构建（GITHUB_TOKEN 的 push 不会触发 push 工作流）。
+#   3. 更新基线 artifact。
 #
-# 前提：仓库 variable WB_UPSTREAM_GO_SHA 由本工作流自己维护（首次为空，
-# 首跑建立基线）。同步提交的推送会触发 `mobile-android.yml` 的 push 构建。
+# 首次运行（无基线）建立基线，不构建；需要立刻构建时用 workflow_dispatch 的
+# force 输入，或在 mobile-android 里手动 workflow_dispatch。
 on:
   schedule:
     # 每 6 小时一次（UTC），避开整点高峰。
@@ -26,6 +29,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: upstream-go-watch-${{ github.ref }}
@@ -36,6 +40,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Restore baseline artifact
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: upstream-go-watch-state
+          path: ${{ runner.temp }}/watch-state
+      - name: Read baseline
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/watch-state/base_sha"
+          if [ -f "$f" ]; then
+            echo "base=$(cat "$f" | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+            echo "baseline: $(cat "$f")"
+          else
+            echo "base=" >> "$GITHUB_OUTPUT"
+            echo "no baseline artifact yet"
+          fi
+
       - name: Decide whether Go changed upstream
         id: diff
         env:
@@ -43,13 +67,12 @@ jobs:
         run: |
           set -euo pipefail
           UP="niyouqianma/workbuddy2api-hub"
-          # 上一次处理过的上游 commit（仓库 variable）。首次没有基线。
-          BASE=$(gh variable get WB_UPSTREAM_GO_SHA 2>/dev/null || true)
           HEAD=$(gh api "repos/$UP/commits/main" --jq .sha)
           echo "upstream head: $HEAD"
-          echo "last seen    : ${BASE:-<none>}"
+          echo "upstream_sha=$HEAD" >> "$GITHUB_OUTPUT"
+          base="${{ steps.base.outputs.base }}"
           changed="false"
-          if [ -z "$BASE" ] || [ "$BASE" != "$HEAD" ]; then
+          if [ -z "$base" ] || [ "$base" != "$HEAD" ]; then
             changed="true"
           fi
           if [ "${{ github.event.inputs.force || 'false' }}" = "true" ]; then
@@ -57,8 +80,6 @@ jobs:
             echo "force: rebuild requested"
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
-          echo "upstream_sha=$HEAD" >> "$GITHUB_OUTPUT"
-          echo "base_sha=$BASE" >> "$GITHUB_OUTPUT"
 
       - name: Check gateway/ path diff
         id: paths
@@ -68,18 +89,17 @@ jobs:
         run: |
           set -euo pipefail
           UP="niyouqianma/workbuddy2api-hub"
-          BASE="${{ steps.diff.outputs.base_sha }}"
+          BASE="${{ steps.base.outputs.base }}"
           HEAD="${{ steps.diff.outputs.upstream_sha }}"
           if [ -z "$BASE" ]; then
-            # 没有基线：首跑建立基线，同时检查上游 gateway 目录是否存在。
-            count=$(gh api "repos/$UP/contents/gateway?ref=$HEAD" --jq 'length' 2>/dev/null || echo 0)
-            echo "no baseline; gateway top-level entries: $count"
-            echo "go_changed=$([ "$count" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            # 首跑：建立基线，不构建。
+            echo "no baseline; first run records baseline only"
+            echo "go_changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$BASE" = "$HEAD" ]; then
-            # force 强制重建：没有路径可比较，只要 gateway 存在就算 Changed。
-            echo "same commit (force); treating as changed"
+            # force 且 commit 未变：强制重建。
+            echo "same commit (force); rebuild"
             echo "go_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -90,18 +110,18 @@ jobs:
             echo "go_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "no gateway/ change between $BASE and $HEAD"
-            printf '%s\n' "$files" | head -n 20
             echo "go_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Record baseline when unchanged
+      - name: Save baseline (unchanged or first run)
         if: steps.paths.outputs.go_changed != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          gh variable set WB_UPSTREAM_GO_SHA --body "${{ steps.diff.outputs.upstream_sha }}" \
-            --repo "${{ github.repository }}"
-          echo "baseline updated (no gateway change): ${{ steps.diff.outputs.upstream_sha }}"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/watch-state-out"
+          printf '%s\n' "${{ steps.diff.outputs.upstream_sha }}" > "$RUNNER_TEMP/watch-state-out/base_sha"
+          cat "$RUNNER_TEMP/watch-state-out/base_sha"
+          echo "baseline artifact prepared (no build)"
 
       - name: Checkout this repository
         if: steps.paths.outputs.go_changed == 'true'
@@ -111,8 +131,6 @@ jobs:
 
       - name: Sync gateway/ from upstream
         if: steps.paths.outputs.go_changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           UP="niyouqianma/workbuddy2api-hub"
@@ -121,8 +139,6 @@ jobs:
           git clone --quiet --depth 1 "https://github.com/$UP.git" "$work/upstream"
           git -C "$work/upstream" fetch --quiet --depth 1 origin "$HEAD"
           git -C "$work/upstream" checkout --quiet "$HEAD"
-          # 只取上游 gateway/ 内容；本仓库自己的 Android 适配（build tag、
-          # launcher_android.go、goBuildRef）在此之后由脚本重新施加。
           rm -rf gateway
           cp -R "$work/upstream/gateway" gateway
           echo "== 上游 gateway 文件数: $(find gateway -type f | wc -l)"
@@ -138,25 +154,44 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add gateway
           if git diff --cached --quiet; then
-            echo "no diff after sync (treating as unchanged)"
-            exit 0
+            echo "no diff after sync"
+          else
+            SHA="${{ steps.diff.outputs.upstream_sha }}"
+            printf '%s\n' \
+              "chore(gateway): sync Go gateway from upstream @ $SHA" \
+              "" \
+              "同步上游 workbuddy2api-hub 的 gateway/（$SHA）：Go 数据面网关源码。" \
+              "Sync Go gateway source from upstream workbuddy2api-hub ($SHA)." \
+              > "$RUNNER_TEMP/sync-msg.txt"
+            git commit -q -F "$RUNNER_TEMP/sync-msg.txt"
+            git push origin HEAD:refs/heads/main
           fi
-          SHA="${{ steps.diff.outputs.upstream_sha }}"
-          printf '%s\n' \
-            "chore(gateway): sync Go gateway from upstream @ $SHA" \
-            "" \
-            "同步上游 workbuddy2api-hub 的 gateway/（$SHA）：Go 数据面网关源码。" \
-            "Sync Go gateway source from upstream workbuddy2api-hub ($SHA)." \
-            > "$RUNNER_TEMP/sync-msg.txt"
-          git commit -q -F "$RUNNER_TEMP/sync-msg.txt"
-          git push origin HEAD:refs/heads/main
 
-      - name: Record baseline after sync
+      - name: Prepare baseline artifact after sync
+        if: steps.paths.outputs.go_changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/watch-state-out"
+          printf '%s\n' "${{ steps.diff.outputs.upstream_sha }}" > "$RUNNER_TEMP/watch-state-out/base_sha"
+          echo "baseline artifact prepared (build will follow)"
+
+      - name: Trigger Android build
         if: steps.paths.outputs.go_changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha="${{ steps.diff.outputs.upstream_sha }}"
-          gh variable set WB_UPSTREAM_GO_SHA --body "$sha" --repo "${{ github.repository }}"
-          echo "baseline updated: $sha"
+          # GITHUB_TOKEN 的 push 不触发 push 工作流，所以显式 workflow_dispatch。
+          gh workflow run mobile-android.yml --ref main \
+            -f "gateway_ref=${{ steps.diff.outputs.upstream_sha }}" \
+            --repo "${{ github.repository }}"
+          echo "mobile-android dispatched with gateway_ref=${{ steps.diff.outputs.upstream_sha }}"
+
+      - name: Save baseline artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-go-watch-state
+          path: ${{ runner.temp }}/watch-state-out/base_sha
+          if-no-files-found: error
+          overwrite: true

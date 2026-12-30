@@ -694,12 +694,15 @@ class BundledGoGatewayTests(unittest.TestCase):
 
     def test_upstream_watch_only_builds_on_gateway_changes(self):
         for token in ("schedule:", "workflow_dispatch:", "niyouqianma/workbuddy2api-hub",
-                      "gateway/", "go_changed", "WB_UPSTREAM_GO_SHA",
-                      "scripts/patch_gateway_android.py"):
+                      "gateway/", "go_changed",
+                      "upstream-go-watch-state", "scripts/patch_gateway_android.py",
+                      "gh workflow run mobile-android.yml"):
             self.assertIn(token, self.watch,
                           "upstream-go-watch.yml 缺少：%s" % token)
         # 只有 gateway/ 路径变化才应把 go_changed 置 true。
         self.assertIn("compare/$BASE...$HEAD", self.watch)
+        # GITHUB_TOKEN 无 repository variable 写权限；基线走 artifact。
+        self.assertNotIn("gh variable set", self.watch)
 
     def test_android_patch_script_is_idempotent(self):
         for token in ("disk_lock_unix.go", "linux || darwin || android",
