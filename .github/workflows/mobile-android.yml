@@ -109,7 +109,11 @@ jobs:
           WB_GO_BUILD_REF="${WB_GATEWAY_REF:-local}"
           echo "gateway go build ref: $WB_GO_BUILD_REF"
           cd gateway
-          for target in "arm64 arm64-v8a" "amd64 x86_64" "arm armeabi-v7a"; do
+          # 只有 arm64 能纯 Go 交叉编译：GOOS=android/amd64 与 /arm 需要 cgo
+          # 外部链接（Android 的 amd64/arm 没有纯 Go 链接器支持），缺 NDK 时
+          # 报 "requires external (cgo) linking"。x64 模拟器与 armv7 设备不随包
+          # Go，运行时自动退回 Python 经典内核。
+          for target in "arm64 arm64-v8a"; do
             set -- $target
             arch=$1; abi=$2
             out="../mobile/android/app/src/main/jniLibs/$abi/libwb_gateway.so"
@@ -223,11 +227,14 @@ jobs:
             [ "$(printf '%s\n' "$abis" | wc -l)" -eq 1 ] \
               || { echo "::error::$apk 带了多个 ABI 的原生库，拆包没生效"; exit 1; }
 
-            # 随包 Go 数据面网关：每个 ABI 的包里都必须有 libwb_gateway.so（PIE ELF）。
+            # 随包 Go 数据面网关只有 arm64 有（x64/armv7 纯 Go 链接不支持，运行时
+            # 自动回退 Python）。arm64 包必须带 libwb_gateway.so（PIE ELF）。
             go_bin=$(printf '%s\n' "$listing" | awk '$4 ~ /^lib\/[^\/]+\/libwb_gateway\.so$/ {print $4}')
-            echo "   Go 网关: ${go_bin:-缺失}"
-            [ -n "$go_bin" ] \
-              || { echo "::error::$apk 缺少随包 Go 网关 libwb_gateway.so（Build bundled Go gateway 流程失败？）"; exit 1; }
+            echo "   Go 网关: ${go_bin:-（此 ABI 不随包）}"
+            case "$apk" in
+              *arm64*) [ -n "$go_bin" ] \
+                || { echo "::error::$apk 缺少随包 Go 网关 libwb_gateway.so（Build bundled Go gateway 流程失败？）"; exit 1; } ;;
+            esac
 
             stdlib=$(printf '%s\n' "$listing" | awk '
               $4 ~ /^assets\/chaquopy\/stdlib-/ && $4 !~ /stdlib-common/ {n++} END {print n + 0}')

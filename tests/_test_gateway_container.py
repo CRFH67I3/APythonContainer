@@ -682,12 +682,15 @@ class BundledGoGatewayTests(unittest.TestCase):
                       "go build -buildmode=pie",
                       "-X main.goBuildRef=",
                       "jniLibs/$abi/libwb_gateway.so",
-                      "arm64-v8a", "x86_64", "armeabi-v7a",
+                      "arm64-v8a",
                       "libwb_gateway.so", "拆包没生效"):
             self.assertIn(token, self.workflow,
                           "mobile-android.yml 缺少随包 Go 构建步骤：%s" % token)
         self.assertIn('path: mobile/android/app/build/outputs/apk/**/*.apk',
                       self.workflow)
+        # 纯 Go 只能编 android/arm64；x64 与 armv7 不随包 Go。
+        self.assertNotIn('"amd64 x86_64"', self.workflow)
+        self.assertNotIn('"arm armeabi-v7a"', self.workflow)
 
     def test_upstream_watch_only_builds_on_gateway_changes(self):
         for token in ("schedule:", "workflow_dispatch:", "niyouqianma/workbuddy2api-hub",
