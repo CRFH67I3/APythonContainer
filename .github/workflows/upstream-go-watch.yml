@@ -41,15 +41,26 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Restore baseline artifact
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: upstream-go-watch-state
-          # 指定其他 run 下载：默认只找当前 run 的 artifact（本 run 还没上传）。
-          # -1 表示取最新的匹配 artifact（GitHub 2024+ 支持）。
-          run-id: -1
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/watch-state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/watch-state"
+          # 取本仓库最新一个 upstream-go-watch-state artifact（actions 的
+          # download-artifact 默认只看当前 run，跨 run 用 API 更稳）。
+          id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=upstream-go-watch-state&per_page=10" \
+                 --jq '.artifacts | sort_by(.created_at) | last | .id' 2>/dev/null || true)
+          if [ -z "${id:-}" ] || [ "$id" = "null" ]; then
+            echo "no baseline artifact to restore"
+            exit 0
+          fi
+          echo "restoring artifact id=$id"
+          gh api "repos/${{ github.repository }}/actions/artifacts/$id/zip" > "$RUNNER_TEMP/watch-state/state.zip"
+          cd "$RUNNER_TEMP/watch-state"
+          unzip -o -q state.zip
+          ls -la
+          echo "restored: $(cat base_sha 2>/dev/null || echo '<no base_sha>')"
       - name: Read baseline
         id: base
         shell: bash
