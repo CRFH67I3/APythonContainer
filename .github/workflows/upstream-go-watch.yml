@@ -45,6 +45,10 @@ jobs:
         continue-on-error: true
         with:
           name: upstream-go-watch-state
+          # 指定其他 run 下载：默认只找当前 run 的 artifact（本 run 还没上传）。
+          # -1 表示取最新的匹配 artifact（GitHub 2024+ 支持）。
+          run-id: -1
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/watch-state
       - name: Read baseline
         id: base
