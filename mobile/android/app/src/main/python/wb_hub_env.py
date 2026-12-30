@@ -637,9 +637,12 @@ def _run_gateway(gateway, args):
     """上游的 `_serve_forever` 会阻塞到被关停；放线程里跑，出错记日志不抛出。"""
     try:
         gateway._serve_forever(args)
-    except SystemExit:
+    except SystemExit as exc:
+        _log_line("[container] gateway thread SystemExit: %r" % (exc.code,))
         return
-    except Exception:
+    except Exception as exc:
+        _log_line("[container] gateway thread exception: %s: %s" % (
+            type(exc).__name__, exc))
         _traceback_to_log()
 
 
