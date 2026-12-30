@@ -600,12 +600,16 @@ def start(project, data, port, lan, library_dir=None):
             thread = threading.Thread(
                 target=_run_gateway, args=(gateway, args), name="wb-gateway", daemon=True)
             thread.start()
-            # 等待上游把 listener 挂上（Python 的 socketserver 在 serve_forever
-            # 前就绑定；hybrid 要等 Go ready 握手）。期间不持锁，免得卡住调用方。
+            # 等待网关就绪：新版看 manager.listener（Go hybrid 要等 ready 握手），
+            # 旧版（如 v2.5.2，无 manager）看 public 端口是否已在监听。期间不持锁。
             ready = False
             deadline = time.time() + 25.0
             while time.time() < deadline and thread.is_alive():
                 if _gateway_listener(gateway) is not None:
+                    ready = True
+                    break
+                if not hasattr(gateway, "_GATEWAY_MANAGER") and _gateway_port_open(
+                        args.host, args.port):
                     ready = True
                     break
                 time.sleep(0.05)
@@ -699,6 +703,23 @@ def _gateway_listener(gateway):
     if mgr is None:
         return None
     return getattr(mgr, "listener", None)
+
+
+def _gateway_port_open(host, port):
+    """public 端口是否能连上：兼容没有 manager 的旧版网关。
+
+    新版 `_serve_forever` 会创建 manager，listener 在 attach 后非 None；
+    旧版（如 v2.5.2）的 `_serve_forever` 直接帮 GatewayServer、没有 manager，
+    这时改看 public 端口是否已在监听。
+    """
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    try:
+        with __import__("socket").socket(__import__("socket").AF_INET,
+                                          __import__("socket").SOCK_STREAM) as sock:
+            sock.settimeout(0.3)
+            return sock.connect_ex((probe_host, int(port))) == 0
+    except Exception:
+        return False
 
 
 def _log_line(text):
