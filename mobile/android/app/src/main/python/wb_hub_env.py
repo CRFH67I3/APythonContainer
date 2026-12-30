@@ -324,6 +324,15 @@ class _Tee:
     def isatty(self):
         return False
 
+    def fileno(self):
+        """转发主流的 fd：subprocess.Popen(stderr=sys.stderr) 需要真实描述符。
+
+        上游 HybridSupervisor 用 stderr=sys.stderr 起 Go 子进程；Tee 若不提供
+        fileno()，Popen 会抛 AttributeError('_Tee' object has no attribute
+        'fileno')，Go 引擎直接失败并回退 Python。
+        """
+        return self._primary.fileno()
+
 
 def _bind_stdio(log_path):
     """把 stdout/stderr 双写到日志文件。
