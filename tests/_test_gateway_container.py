@@ -578,5 +578,131 @@ class PanelFileTests(unittest.TestCase):
         self.assertIn("static let handlerName = \"apySave\"", self.panel_files)
 
 
+class BundledGoGatewayTests(unittest.TestCase):
+    """随包 Go 数据面网关：引擎选择、jniLibs 打包、CI 交叉编译、上游自动构建。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shim = read(SHIM)
+        cls.gradle = read(os.path.join(ROOT, "mobile", "android", "app",
+                                       "build.gradle.kts"))
+        cls.workflow = read(os.path.join(ROOT, ".github", "workflows",
+                                         "mobile-android.yml"))
+        cls.watch = read(os.path.join(ROOT, ".github", "workflows",
+                                      "upstream-go-watch.yml"))
+        cls.patch = read(os.path.join(ROOT, "scripts", "patch_gateway_android.py"))
+
+    def test_shim_finds_bundled_go_binary(self):
+        for token in ('GO_LIBRARY = "libwb_gateway.so"',
+                      'os.environ.get("java.library.path")',
+                      'os.environ.get("WB_ANDROID_NATIVE_LIBRARY_DIR")',
+                      "def _go_binary_candidates(",
+                      "def _go_bin_path(",
+                      "def _select_engine("):
+            self.assertIn(token, self.shim, "运行时缺少随包 Go 定位逻辑：%s" % token)
+
+    def test_shim_prefers_go_then_falls_back_to_python(self):
+        shim = load_shim()
+        saved = {k: os.environ.get(k) for k in
+                 ("java.library.path", "WB_ANDROID_NATIVE_LIBRARY_DIR",
+                  "WB_GATEWAY_BIN", "WB_GATEWAY_ENGINE")}
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None
+                                 else os.environ.__setitem__(k, v)
+                                 for k, v in saved.items()])
+        with tempfile.TemporaryDirectory(prefix="gw-go-") as tmp:
+            # 无二进制 → python
+            for k in saved:
+                os.environ.pop(k, None)
+            self.assertEqual("python", shim._select_engine())
+            # 有二进制 → go，并写入 WB_GATEWAY_BIN
+            path = os.path.join(tmp, "libwb_gateway.so")
+            open(path, "wb").close()
+            os.environ["WB_ANDROID_NATIVE_LIBRARY_DIR"] = tmp
+            self.assertEqual("go", shim._select_engine())
+            self.assertEqual(path, os.environ.get("WB_GATEWAY_BIN"))
+            # 显式 python 优先
+            os.environ["WB_GATEWAY_ENGINE"] = "python"
+            self.assertEqual("python", shim._select_engine())
+            # 壳层经由 library_dir 参数传入时也会被定位到
+            os.environ.pop("WB_ANDROID_NATIVE_LIBRARY_DIR", None)
+            os.environ.pop("java.library.path", None)
+            os.environ.pop("WB_GATEWAY_BIN", None)
+            os.environ.pop("WB_GATEWAY_ENGINE", None)
+            os.environ.pop("WB_GATEWAY_FALLBACK_PYTHON", None)
+            # 备份 _configure 的模块全局（它会把 HOME/stdio 等一并改掉）
+            saved_home, saved_core, saved_logs = shim._HOME, shim._CORE, shim._LOGS
+            saved_stdio = shim._STDIO_ORIGINAL
+            saved_streams = (sys.stdout, sys.stderr)
+            try:
+                shim._configure(os.path.join(tmp, "proj"),
+                                os.path.join(tmp, "data"), tmp)
+                self.assertEqual("go", os.environ.get("WB_GATEWAY_ENGINE"))
+                self.assertIn("WB_GATEWAY_BIN", os.environ)
+                self.assertTrue(os.path.isfile(os.environ["WB_GATEWAY_BIN"]))
+            finally:
+                shim._HOME, shim._CORE, shim._LOGS = saved_home, saved_core, saved_logs
+                shim._STDIO_ORIGINAL = saved_stdio
+                sys.stdout, sys.stderr = saved_streams
+                fh = getattr(shim, "_LOG_FH", None)
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
+                    shim._LOG_FH = None
+        # 恢复 env
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_bridge_passes_native_library_dir_to_start(self):
+        bridge = read(os.path.join(JAVA, "GatewayBridge.kt"))
+        self.assertIn("applicationInfo.nativeLibraryDir", bridge)
+        self.assertIn('invoke("start", root.absolutePath', bridge)
+
+    def test_shim_runs_upstream_serve_forever_in_thread(self):
+        # start() 不能再用 GatewayServer 直连（那样永远走不到 Go）。
+        marker = "def start(project, data, port, lan"
+        body = self.shim[self.shim.index(marker):]
+        body = body[: body.index("\ndef ")]
+        self.assertNotIn("GatewayServer((args.host, args.port)", body)
+        self.assertIn("_run_gateway", body)
+        self.assertIn("_serve_forever", self.shim)
+        self.assertIn("WB_GATEWAY_FALLBACK_PYTHON", self.shim)
+        self.assertIn("nativeLibraryDir", read(os.path.join(JAVA, "GatewayBridge.kt")))
+
+    def test_gradle_packages_legacy_jnilibs(self):
+        self.assertIn("useLegacyPackaging = true", self.gradle)
+
+    def test_ci_cross_builds_go_and_bundles_it(self):
+        for token in ("Setup Go", 'go-version: "1.24.0"',
+                      "GOOS=android",
+                      "go build -buildmode=pie",
+                      "-X main.goBuildRef=",
+                      "jniLibs/$abi/libwb_gateway.so",
+                      "arm64-v8a", "x86_64", "armeabi-v7a",
+                      "libwb_gateway.so", "拆包没生效"):
+            self.assertIn(token, self.workflow,
+                          "mobile-android.yml 缺少随包 Go 构建步骤：%s" % token)
+        self.assertIn('path: mobile/android/app/build/outputs/apk/**/*.apk',
+                      self.workflow)
+
+    def test_upstream_watch_only_builds_on_gateway_changes(self):
+        for token in ("schedule:", "workflow_dispatch:", "niyouqianma/workbuddy2api-hub",
+                      "gateway/", "go_changed", "WB_UPSTREAM_GO_SHA",
+                      "scripts/patch_gateway_android.py"):
+            self.assertIn(token, self.watch,
+                          "upstream-go-watch.yml 缺少：%s" % token)
+        # 只有 gateway/ 路径变化才应把 go_changed 置 true。
+        self.assertIn("compare/$BASE...$HEAD", self.watch)
+
+    def test_android_patch_script_is_idempotent(self):
+        for token in ("disk_lock_unix.go", "linux || darwin || android",
+                      "launcher_android.go", "goBuildRef"):
+            self.assertIn(token, self.patch)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

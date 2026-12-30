@@ -2,13 +2,22 @@ name: mobile-android
 
 # Android container build.
 #
-# This repository holds only the shell: Chaquopy's CPython plus a thin runtime
-# that imports an external gateway ZIP on first launch. No gateway source is
-# packaged into the APK (a step below asserts that), so an upstream gateway
-# change never needs an APK rebuild - only shell changes do.
+# This repository holds the shell (Chaquopy's CPython + thin runtime) and the
+# Go data-plane gateway source under `gateway/`. CI cross-builds the Go
+# binary for every ABI and bundles it into the APK as
+# `lib/<abi>/libwb_gateway.so` (jniLibs); Python still owns the panel and
+# delegates the data plane to Go when the bundled binary is present.
+#
+# 上游仓库 `niyouqianma/workbuddy2api-hub` 的 `gateway/**` 有变动时，
+# `upstream-go-watch.yml` 会把新 Go 源码同步进本仓库再触发这里的构建。
 on:
   # 手动触发入口：代理不通、或想用当前 main 立刻重出一份包时用得上。
   workflow_dispatch:
+    inputs:
+      gateway_ref:
+        description: "上游 gateway 源码的 commit SHA（可选，记录随包 Go 的来源）"
+        required: false
+        default: ""
   push:
     branches: [main]
     # 发版 tag 要重新出包，不能复用 main 上一次构建留下的 artifact。
@@ -16,10 +25,12 @@ on:
     tags: ["v*"]
     paths:
       - "mobile/**"
+      - "gateway/**"
       - ".github/workflows/mobile-android.yml"
   pull_request:
     paths:
       - "mobile/**"
+      - "gateway/**"
       - ".github/workflows/mobile-android.yml"
 
 concurrency:
@@ -73,6 +84,48 @@ jobs:
           python tests/_test_android_auto_import.py
           # 容器契约：ZIP 识别、三端地址/字段契约、容器绝不携带网关源码。
           python tests/_test_gateway_container.py
+
+      # ---- 随包 Go 数据面网关 -------------------------------------------
+      # 每个 ABI 交叉编译 `gateway/cmd/wb-gateway` 到 jniLibs/<abi>/libwb_gateway.so。
+      # 产物是 ELF PIE（Android 10+ 只允许 PIE exec）；解到只读 nativeLibraryDir
+      # 后由 Python 启动器直接 exec。不参与运行时 ZIP 热更新——上游 Go 变了就
+      # 重新出 APK（见 upstream-go-watch.yml）。
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.0"
+          cache: true
+          cache-dependency-path: gateway/go.sum
+
+      - name: Build bundled Go gateway
+        env:
+          GOTOOLCHAIN: local
+          WB_GATEWAY_REF: ${{ github.event.inputs.gateway_ref || github.sha }}
+        run: |
+          set -euo pipefail
+          go version
+          test "$(go env GOVERSION)" = "go1.24.0"
+          # 二进制里带随包标记（能被 `strings` 找到，便于确认 APK 里那份不是空的）。
+          WB_GO_BUILD_REF="${WB_GATEWAY_REF:-local}"
+          echo "gateway go build ref: $WB_GO_BUILD_REF"
+          cd gateway
+          for target in "arm64 arm64-v8a" "amd64 x86_64" "arm armeabi-v7a"; do
+            set -- $target
+            arch=$1; abi=$2
+            out="../mobile/android/app/src/main/jniLibs/$abi/libwb_gateway.so"
+            mkdir -p "$(dirname "$out")"
+            echo "== GOARCH=$arch -> $out"
+            GOOS=android GOARCH="$arch" CGO_ENABLED=0 GOARM=7 \
+              go build -buildmode=pie -trimpath -buildvcs=false \
+              -ldflags="-s -w -buildid= -X main.goBuildRef=${WB_GATEWAY_REF:-local}" \
+              -o "$out" ./cmd/wb-gateway
+            test -s "$out"
+            # Go 1.24 的 android 构建应是 4KB 页对齐的 PIE（ELF e_type=3）。
+            python -c "import struct,sys; d=open(sys.argv[1],'rb').read(64); assert d[:4]==b'\x7fELF','not an ELF'; t=struct.unpack('<H',d[16:18])[0]; m=struct.unpack('<H',d[18:20])[0]; print('   ELF e_type=%d e_machine=%d' % (t,m)); assert t==3, 'expected PIE, got e_type=%d' % t" "$out"
+          done
+          echo "=== 随包 Go 产物 ==="
+          find ../mobile/android/app/src/main/jniLibs -type f | sort
+          ls -lh ../mobile/android/app/src/main/jniLibs/*/libwb_gateway.so
 
       # 固定 debug 签名。
       # AGP 在没有 debug.keystore 时会**现场生成**一对随机密钥：alias
@@ -169,6 +222,12 @@ jobs:
             echo "   原生库 ABI: $(echo "$abis" | tr '\n' ' ')"
             [ "$(printf '%s\n' "$abis" | wc -l)" -eq 1 ] \
               || { echo "::error::$apk 带了多个 ABI 的原生库，拆包没生效"; exit 1; }
+
+            # 随包 Go 数据面网关：每个 ABI 的包里都必须有 libwb_gateway.so（PIE ELF）。
+            go_bin=$(printf '%s\n' "$listing" | awk '$4 ~ /^lib\/[^\/]+\/libwb_gateway\.so$/ {print $4}')
+            echo "   Go 网关: ${go_bin:-缺失}"
+            [ -n "$go_bin" ] \
+              || { echo "::error::$apk 缺少随包 Go 网关 libwb_gateway.so（Build bundled Go gateway 流程失败？）"; exit 1; }
 
             stdlib=$(printf '%s\n' "$listing" | awk '
               $4 ~ /^assets\/chaquopy\/stdlib-/ && $4 !~ /stdlib-common/ {n++} END {print n + 0}')

@@ -106,7 +106,10 @@ object GatewayBridge {
      */
     fun start(context: Context, port: Int, lan: Boolean): JSONObject {
         val root = projectRoot(context) ?: return notInstalled()
-        return invoke("start", root.absolutePath, dataDir(context).absolutePath, port, lan)
+        // 随包 Go 数据面网关（jniLibs/libwb_gateway.so）装在 nativeLibraryDir：
+        // 只读、允许 exec 的位置。传给 Python 运行时定位二进制，缺了会退回 Python。
+        val libraryDir = context.applicationInfo.nativeLibraryDir
+        return invoke("start", root.absolutePath, dataDir(context).absolutePath, port, lan, libraryDir)
     }
 
     fun stop(context: Context): JSONObject {

@@ -1,0 +1,162 @@
+name: upstream-go-watch
+
+# 上游 Go 数据面网关自动构建（随包方案 A）。
+#
+# 轮询上游仓库 `niyouqianma/workbuddy2api-hub` 的 `gateway/**`；只有这部分有
+# 变动时才重建本仓库的 Android 包（Go 二进制随包）。上游其它路径
+# （backend / frontend / docs …）变了不构建——那些由 App 的「导入 ZIP」热更新覆盖。
+#
+# 流程：
+#   1. 用 GitHub API 比较上次基线与上游 main 的 `gateway/**`。
+#   2. 有变动：把上游 `gateway/` 同步进本仓库并提交（触发 push build）。
+#   3. 更新基线 variable WB_UPSTREAM_GO_SHA；未变只更基线、不构建。
+#
+# 前提：仓库 variable WB_UPSTREAM_GO_SHA 由本工作流自己维护（首次为空，
+# 首跑建立基线）。同步提交的推送会触发 `mobile-android.yml` 的 push 构建。
+on:
+  schedule:
+    # 每 6 小时一次（UTC），避开整点高峰。
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "强制重建（即使上游 Go 没变）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-go-watch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Decide whether Go changed upstream
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          UP="niyouqianma/workbuddy2api-hub"
+          # 上一次处理过的上游 commit（仓库 variable）。首次没有基线。
+          BASE=$(gh variable get WB_UPSTREAM_GO_SHA 2>/dev/null || true)
+          HEAD=$(gh api "repos/$UP/commits/main" --jq .sha)
+          echo "upstream head: $HEAD"
+          echo "last seen    : ${BASE:-<none>}"
+          changed="false"
+          if [ -z "$BASE" ] || [ "$BASE" != "$HEAD" ]; then
+            changed="true"
+          fi
+          if [ "${{ github.event.inputs.force || 'false' }}" = "true" ]; then
+            changed="true"
+            echo "force: rebuild requested"
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$HEAD" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BASE" >> "$GITHUB_OUTPUT"
+
+      - name: Check gateway/ path diff
+        id: paths
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          UP="niyouqianma/workbuddy2api-hub"
+          BASE="${{ steps.diff.outputs.base_sha }}"
+          HEAD="${{ steps.diff.outputs.upstream_sha }}"
+          if [ -z "$BASE" ]; then
+            # 没有基线：首跑建立基线，同时检查上游 gateway 目录是否存在。
+            count=$(gh api "repos/$UP/contents/gateway?ref=$HEAD" --jq 'length' 2>/dev/null || echo 0)
+            echo "no baseline; gateway top-level entries: $count"
+            echo "go_changed=$([ "$count" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$BASE" = "$HEAD" ]; then
+            # force 强制重建：没有路径可比较，只要 gateway 存在就算 Changed。
+            echo "same commit (force); treating as changed"
+            echo "go_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api "repos/$UP/compare/$BASE...$HEAD" --jq '.files[].filename' 2>/dev/null || true)
+          if printf '%s\n' "$files" | grep -q '^gateway/'; then
+            echo "gateway/ changed:"
+            printf '%s\n' "$files" | grep '^gateway/' | head -n 20
+            echo "go_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no gateway/ change between $BASE and $HEAD"
+            printf '%s\n' "$files" | head -n 20
+            echo "go_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Record baseline when unchanged
+        if: steps.paths.outputs.go_changed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh variable set WB_UPSTREAM_GO_SHA --body "${{ steps.diff.outputs.upstream_sha }}" \
+            --repo "${{ github.repository }}"
+          echo "baseline updated (no gateway change): ${{ steps.diff.outputs.upstream_sha }}"
+
+      - name: Checkout this repository
+        if: steps.paths.outputs.go_changed == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync gateway/ from upstream
+        if: steps.paths.outputs.go_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          UP="niyouqianma/workbuddy2api-hub"
+          HEAD="${{ steps.diff.outputs.upstream_sha }}"
+          work=$(mktemp -d)
+          git clone --quiet --depth 1 "https://github.com/$UP.git" "$work/upstream"
+          git -C "$work/upstream" fetch --quiet --depth 1 origin "$HEAD"
+          git -C "$work/upstream" checkout --quiet "$HEAD"
+          # 只取上游 gateway/ 内容；本仓库自己的 Android 适配（build tag、
+          # launcher_android.go、goBuildRef）在此之后由脚本重新施加。
+          rm -rf gateway
+          cp -R "$work/upstream/gateway" gateway
+          echo "== 上游 gateway 文件数: $(find gateway -type f | wc -l)"
+          # 重新施加本仓库的 Android 适配（build tag、launcher 桩、goBuildRef）。
+          python scripts/patch_gateway_android.py
+          echo "== 同步完成"
+
+      - name: Commit synced Go source
+        if: steps.paths.outputs.go_changed == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gateway
+          if git diff --cached --quiet; then
+            echo "no diff after sync (treating as unchanged)"
+            exit 0
+          fi
+          SHA="${{ steps.diff.outputs.upstream_sha }}"
+          printf '%s\n' \
+            "chore(gateway): sync Go gateway from upstream @ $SHA" \
+            "" \
+            "同步上游 workbuddy2api-hub 的 gateway/（$SHA）：Go 数据面网关源码。" \
+            "Sync Go gateway source from upstream workbuddy2api-hub ($SHA)." \
+            > "$RUNNER_TEMP/sync-msg.txt"
+          git commit -q -F "$RUNNER_TEMP/sync-msg.txt"
+          git push origin HEAD:refs/heads/main
+
+      - name: Record baseline after sync
+        if: steps.paths.outputs.go_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${{ steps.diff.outputs.upstream_sha }}"
+          gh variable set WB_UPSTREAM_GO_SHA --body "$sha" --repo "${{ github.repository }}"
+          echo "baseline updated: $sha"

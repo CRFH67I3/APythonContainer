@@ -189,6 +189,12 @@ android {
             "META-INF/NOTICE*",
             "META-INF/*.kotlin_module",
         )
+        // Go 数据面网关以 jniLibs/<abi>/libwb_gateway.so 随包（ELF PIE）。用 legacy
+        // 打包让安装后文件解到 nativeLibraryDir —— 那是只读、允许 exec 的位置；
+        // 4KB 页对齐也遵循 Android 15+ 大页要求（Go 1.24 构建）。
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 

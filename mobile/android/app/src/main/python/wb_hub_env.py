@@ -43,6 +43,11 @@ FRONTEND_DIR = "frontend"
 
 KIND_PYTHON = "python"
 DEFAULT_PORT_PYTHON = 8788
+
+#: 随 APK 分发的 Go 数据面网关（jniLibs/<abi>/libwb_gateway.so，由 CI 交叉编译）。
+#: Android 10+ 只允许从只读目录 exec：安装后的 nativeLibraryDir 满足这个条件，
+#: 可写目录里的文件不行（W^X）。找不到时退回 Python 经典内核。
+GO_LIBRARY = "libwb_gateway.so"
 _STATE_LOCK = threading.RLock()
 _SERVER = None
 _THREAD = None
@@ -373,11 +378,62 @@ def _bind_trust_store():
     return "default"
 
 
-def _configure(project, data):
+def _go_binary_candidates():
+    """随包 Go 数据面二进制的可能位置。
+
+    随包的 `libwb_gateway.so` 在 APK 安装后由系统解到 nativeLibraryDir；外壳
+    （Kotlin）把该目录用 `WB_ANDROID_NATIVE_LIBRARY_DIR` 显式传进来（最可靠）。
+    `java.library.path` 是另一个来源；再加 App 私有文件目录与 /data/app 的
+    常见布局做兜底。全都没有就返回空列表（只剩 Python）。
+    """
+    dirs = []
+    explicit = os.environ.get("WB_ANDROID_NATIVE_LIBRARY_DIR")
+    if explicit:
+        dirs.append(explicit)
+    library_path = os.environ.get("java.library.path")
+    if library_path:
+        dirs.extend(p for p in library_path.split(os.pathsep) if p)
+    # App 私有文件目录：外壳可能把二进制拷来（非标准安装位置）。
+    if _HOME:
+        dirs.append(os.path.join(_HOME, "native"))
+    out = []
+    for d in dirs:
+        path = os.path.join(d, GO_LIBRARY)
+        if path not in out and os.path.isfile(path):
+            out.append(path)
+    return out
+
+
+def _go_bin_path():
+    """随包 Go 二进制的绝对路径；没有就返回空串。"""
+    found = _go_binary_candidates()
+    return found[0] if found else ""
+
+
+def _select_engine():
+    """选数据面引擎：随包 Go 存在就用 go，否则 python。
+
+    Go 缺席（例如旧 APK 或 CI 未编出该 ABI）时退回 Python 经典内核——不再抛错。
+    仅当存在随包二进制时设置 WB_GATEWAY_BIN；用户显式设了引擎/二进制则以用户为准。
+    """
+    bundled = _go_bin_path()
+    if bundled:
+        os.environ.setdefault("WB_GATEWAY_BIN", bundled)
+    if not os.environ.get("WB_GATEWAY_BIN"):
+        return "python"
+    if os.environ.get("WB_GATEWAY_ENGINE"):
+        return os.environ["WB_GATEWAY_ENGINE"].strip().lower()
+    return "go"
+
+
+def _configure(project, data, library_dir=None):
     """固定环境变量并挂 sys.path。
 
     必须在 `import wb_proxy` 之前调用：wb_proxy 在模块级就按这些变量算好了
     ACCOUNTS_DIR / USAGE_DIR / CATALOG_DIR。
+
+    `library_dir` 是外壳传来的 nativeLibraryDir（随包 Go 网关位置）：
+    写入 `WB_ANDROID_NATIVE_LIBRARY_DIR` 并立即参与 `_select_engine()`。
     """
     global _HOME, _CORE, _LOGS
     home = os.path.abspath(data)
@@ -403,6 +459,13 @@ def _configure(project, data):
     # 用它定位 dashboard.html / data/。容器解压后层级是 <时间戳>/<repo>-main/，
     # 不会被误判；这里不做额外改写，标出来便于排查。
     os.environ["WB_APP_PROJECT_ROOT"] = root
+    # 外壳传进来的 nativeLibraryDir（随包 Go 网关所在目录）。
+    if library_dir:
+        os.environ["WB_ANDROID_NATIVE_LIBRARY_DIR"] = os.path.abspath(library_dir)
+    # 数据面引擎：随包 Go 二进制存在时默认 go；缺席时回退 Python 经典内核。
+    os.environ["WB_GATEWAY_ENGINE"] = _select_engine()
+    # Go 失败时允许退回 Python（管理器在 fallback 为真时自动回退，不留下「起不来」）。
+    os.environ.setdefault("WB_GATEWAY_FALLBACK_PYTHON", "1")
 
     _bind_stdio(os.path.join(_LOGS, LOG_NAME))
     trust = _bind_trust_store()
@@ -470,8 +533,12 @@ def status(project, data):
         return _fail(exc)
 
 
-def start(project, data, port, lan):
-    """启动（或恢复）网关监听。重复调用幂等。"""
+def start(project, data, port, lan, library_dir=None):
+    """启动（或恢复）网关监听。重复调用幂等。
+
+    `library_dir`：外壳传入的 nativeLibraryDir（随包 Go 网关所在目录）；
+    不给也能跑（退回 Python 经典内核）。
+    """
     global _SERVER, _THREAD, _ARGS, _BOOTED, _ERROR, _STARTED_AT
     with _STATE_LOCK:
         if _SERVER is not None:
@@ -487,9 +554,15 @@ def start(project, data, port, lan):
             # 让新版本自己跑一次首启引导。
             switched = _CORE is not None and os.path.abspath(project) != _CORE
             if _HOME is None or switched:
-                _configure(project, data)
+                _configure(project, data, library_dir)
                 if switched:
                     _BOOTED = False
+            else:
+                # 壳层每次启动都可以把 nativeLibraryDir 传进来；存下来并重新
+                # 选引擎（_HOME 已存在时 _configure 不会被调用）。
+                if library_dir:
+                    os.environ["WB_ANDROID_NATIVE_LIBRARY_DIR"] = os.path.abspath(library_dir)
+                os.environ["WB_GATEWAY_ENGINE"] = _select_engine()
             gateway = _gateway()
 
             host = "0.0.0.0" if lan else "127.0.0.1"
@@ -515,11 +588,25 @@ def start(project, data, port, lan):
             else:
                 gateway._report_first_run(args)
 
-            server = gateway.GatewayServer((args.host, args.port), gateway.Handler)
-            thread = threading.Thread(target=server.serve_forever,
-                                      name="wb-gateway", daemon=True)
+            # 走上游自己的 `_serve_forever` → `wb_gateway_manager`：内部仍会按
+            # WB_GATEWAY_ENGINE 选 python / go，go 缺席或失败时回退 Python。
+            # 它内部阻塞（Python 的 serve_forever 或 hybrid 监督循环），因此
+            # 放进 daemon 线程跑；stop() 通过上游的 manager/supervisor 关停。
+            thread = threading.Thread(
+                target=_run_gateway, args=(gateway, args), name="wb-gateway", daemon=True)
             thread.start()
-            _SERVER, _THREAD, _ARGS = server, thread, args
+            # 等待上游把 listener 挂上（Python 的 socketserver 在 serve_forever
+            # 前就绑定；hybrid 要等 Go ready 握手）。期间不持锁，免得卡住调用方。
+            ready = False
+            deadline = time.time() + 25.0
+            while time.time() < deadline and thread.is_alive():
+                if _gateway_listener(gateway) is not None:
+                    ready = True
+                    break
+                time.sleep(0.05)
+            if not ready and thread.is_alive():
+                _log_line("[WARN] gateway did not become ready in time")
+            _SERVER, _THREAD, _ARGS = _Listener(gateway, args), thread, args
             _STARTED_AT = time.time()
         except SystemExit as exc:
             _ERROR = str(exc.code or "gateway refused to start")
@@ -532,6 +619,79 @@ def start(project, data, port, lan):
             _SERVER = None
             _traceback_to_log()
         return _dump(_status_locked())
+
+
+def _run_gateway(gateway, args):
+    """上游的 `_serve_forever` 会阻塞到被关停；放线程里跑，出错记日志不抛出。"""
+    try:
+        gateway._serve_forever(args)
+    except SystemExit:
+        return
+    except Exception:
+        _traceback_to_log()
+
+
+class _Listener:
+    """把上游的 blocking 运行器包装成 start()/stop() 认识的句柄。
+
+    `_server` 是 `_serve_forever` 的 manager（Python 或 hybrid supervisor）；
+    关停走它自己的入口（内部 listener.shutdown / supervisor.shutdown），
+    不假设它是 socketserver。
+    """
+
+    def __init__(self, gateway, args):
+        self.gateway = gateway
+        self.args = args
+        self.active = True
+
+    def shutdown(self):
+        self.active = False
+        mgr = getattr(self.gateway, "_GATEWAY_MANAGER", None)
+        if mgr is not None:
+            try:
+                state = getattr(mgr, "state", "")
+                if state in ("running", "draining"):
+                    mgr.drain()
+                else:
+                    listener = getattr(mgr, "listener", None)
+                    if listener is not None:
+                        listener.shutdown()
+                        listener.server_close()
+            except Exception:
+                pass
+        sup = getattr(self.gateway, "_HYBRID_SUPERVISOR", None)
+        if sup is not None:
+            try:
+                sup.shutdown()
+            except Exception:
+                pass
+
+    def serve_forever(self):
+        # 只为兼容旧调用方式；真正在跑的是 _run_gateway 线程。
+        return
+
+    def server_close(self):
+        self.shutdown()
+
+
+def _gateway_listener(gateway):
+    """当前 listener：Python 的 GatewayServer 或 hybrid 的内部服务器。
+
+    hybrid 模式下 manager.listener 就是内部 Python HTTP 服务器（Go 拥有
+    public socket），所以只在它已被 attach 后返回；启动握手期间为 None。
+    """
+    mgr = getattr(gateway, "_GATEWAY_MANAGER", None)
+    if mgr is None:
+        return None
+    return getattr(mgr, "listener", None)
+
+
+def _log_line(text):
+    try:
+        with open(os.path.join(_LOGS, LOG_NAME), "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except Exception:
+        pass
 
 
 def _listen_error(exc, port):

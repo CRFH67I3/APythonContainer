@@ -543,10 +543,10 @@ class ModulePurgeTests(unittest.TestCase):
     def test_start_reconfigures_when_project_changes(self):
         """只摘模块不够：sys.path 里还挂着旧项目，import 会又拿到旧代码。"""
         runtime = read(os.path.join(PY_RUNTIME_DIR, "wb_hub_env.py"))
-        body = runtime[runtime.index("def start(project, data, port, lan):"):]
+        body = runtime[runtime.index("def start(project, data, port, lan"):]
         body = body[: body.index("\ndef ")]
         self.assertRegex(body, r"switched = _CORE is not None")
-        self.assertIn("_configure(project, data)", body)
+        self.assertIn("_configure(project, data", body)
         self.assertIn("_BOOTED = False", body)
 
 

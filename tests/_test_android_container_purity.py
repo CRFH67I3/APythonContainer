@@ -129,9 +129,10 @@ class ShimTests(unittest.TestCase):
 
     def test_shim_stays_thin(self):
         # 528 行是当前体量；上限留一点余量，但绝不允许它长成第二个网关。
-        self.assertLess(len(self.source.splitlines()), 700,
+        # 随包 Go 让运行时多了引擎选择与上游阻塞运行器的包装（约 +120 行）。
+        self.assertLess(len(self.source.splitlines()), 820,
                         "薄运行时在变厚，先确认搬进来的不是业务逻辑")
-        self.assertLess(os.path.getsize(SHIM), 40 * 1024)
+        self.assertLess(os.path.getsize(SHIM), 48 * 1024)
 
     def test_no_credential_import_leftover(self):
         # 「导入账号凭证」这个入口整条删掉了（手机拿不到桌面端的解密密钥），
