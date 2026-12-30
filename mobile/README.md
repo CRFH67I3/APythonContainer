@@ -35,7 +35,7 @@ mobile/
 │   └── wb_mobile_runtime.py     # iOS launcher: sandbox directories, core sync, certificates, start/stop/status
 ├── android/                     # Kotlin shell + Chaquopy (embedded CPython 3.13)
 │   ├── app/src/main/
-│   │   ├── java/com/apythoncontainer/host/
+│   │   ├── java/com/mobilegateway/host/
 │   │   │   ├── HubApp.kt            # Application: initializes CPython
 │   │   │   ├── GatewayBridge.kt     # Kotlin ⇄ Python channel, project unzip and pointer, auto download
 │   │   │   ├── GatewayProfile.kt    # Integration contract: paths / fields / remote address
@@ -48,7 +48,7 @@ mobile/
     ├── project.yml                  # XcodeGen project description
     ├── scripts/sync-core.sh         # Pull the external Python core + lay out the stdlib + install certifi
     ├── scripts/install-python.sh    # Post-build: convert lib-dynload .so files to Frameworks/*.framework
-    ├── APythonContainer/Sources/
+    ├── MobileGateway/Sources/
     │   ├── PyBridge.swift           # CPython C API bridge (GIL, PYTHONHOME/PYTHONPATH)
     │   ├── RootViewController.swift  # WKWebView panel + yielding on foreground/background
     │   ├── BackgroundKeepAlive.swift # iOS 26 continuous background task (BGContinuedProcessingTask)
@@ -56,12 +56,12 @@ mobile/
     │   ├── BackgroundSettingsViewController.swift  # Three "Background Keep-Alive" switches
     │   ├── CorePaths.swift          # Sandbox paths / shell switches (including remote access, port fallback) / LAN address
     │   ├── GatewayProfile.swift     # Integration contract aligned with Android
-    │   ├── APythonContainer-Bridging-Header.h  # #include <Python/Python.h>
+    │   ├── MobileGateway-Bridging-Header.h  # #include <Python/Python.h>
     │   └── AppDelegate.swift
     ├── Shared/GatewayActivityAttributes.swift  # Activity definition shared by the main app and the Widget
-    ├── APythonContainerWidget/          # Widget Extension: lock screen/Dynamic Island views for the Live Activity
-    ├── APythonContainer/PythonBridge/wb_hub_ios.py
-    └── APythonContainer/Resources/       # Generated at build time (not committed)
+    ├── MobileGatewayWidget/          # Widget Extension: lock screen/Dynamic Island views for the Live Activity
+    ├── MobileGateway/PythonBridge/wb_hub_ios.py
+    └── MobileGateway/Resources/       # Generated at build time (not committed)
         ├── app/                      # Core code + bridge layer + certifi → PYTHONPATH
         └── python/lib/python3.13/    # CPython standard library → PYTHONHOME
 ```
@@ -264,7 +264,7 @@ A few hard implementation constraints not to trip over when making changes:
   and turning it off means `end`; "Dynamic Island display" controls the view through a flag in
   `ContentState`, which avoids needing an App Group (the Widget Extension reads `context.state`
   directly);
-- Live Activity views live in the `APythonContainerWidget` app extension, and the main bundle must
+- Live Activity views live in the `MobileGatewayWidget` app extension, and the main bundle must
   embed the `.appex` into `PlugIns/`, otherwise the card never appears;
 - In an unsigned IPA the appex is unsigned too; re-signing with AltStore / Sideloadly handles
   nested bundles as well;
@@ -437,8 +437,8 @@ end-to-end script hits this, it automatically goes through the app's port settin
 | Workflow | Trigger | Artifacts |
 |---|---|---|
 | `.github/workflows/tests.yml` | push / PR | 8 container suites, Python 3.9 / 3.12 / 3.13 × Ubuntu / Windows |
-| `.github/workflows/mobile-android.yml` | changes under `mobile/**` | `apythoncontainer-android` (one debug + one release each for arm64 / armv7 / x64, 6 APKs in total) |
-| `.github/workflows/mobile-ios.yml` | changes under `mobile/**` | `apythoncontainer-ios` (unsigned IPA) |
+| `.github/workflows/mobile-android.yml` | changes under `mobile/**` | `mobilegateway-android` (one debug + one release each for arm64 / armv7 / x64, 6 APKs in total) |
+| `.github/workflows/mobile-ios.yml` | changes under `mobile/**` | `mobilegateway-ios` (unsigned IPA) |
 
 Both mobile pipelines first run a syntax gate (compiling only the container bridge layer + running
 the container contract suites). Android asserts that **the APK contains no gateway source**

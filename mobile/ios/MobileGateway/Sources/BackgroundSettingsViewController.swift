@@ -97,7 +97,7 @@ final class BackgroundSettingsViewController: UITableViewController {
                 title: "锁屏实时活动",
                 subtitle: liveUsable
                     ? "在锁屏显示端口、账号可用数与请求数"
-                    : "系统已关闭本 App 的实时活动（设置 → APythonContainer → 实时活动）",
+                    : "系统已关闭本 App 的实时活动（设置 → MobileGateway → 实时活动）",
                 kind: .toggle(
                     isOn: liveEnabled,
                     enabled: liveUsable,

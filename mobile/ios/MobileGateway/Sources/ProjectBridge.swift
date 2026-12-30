@@ -115,7 +115,7 @@ enum ProjectBridge {
             var request = URLRequest(url: url)
             request.httpMethod = "HEAD"
             request.timeoutInterval = 20
-            request.setValue("APythonContainer-iOS", forHTTPHeaderField: "User-Agent")
+            request.setValue("MobileGateway-iOS", forHTTPHeaderField: "User-Agent")
             guard let (_, response) = try? await URLSession.shared.data(for: request),
                   let http = response as? HTTPURLResponse else {
                 continue
@@ -148,7 +148,7 @@ enum ProjectBridge {
     static let branch = "main"
 
     /// 本容器自己的仓库地址（关于页展示 + 「打开仓库」按钮）。
-    static let repoURLString = "https://github.com/CRFH67I3/APythonContainer"
+    static let repoURLString = "https://github.com/CRFH67I3/MobileGateway"
 
     static var zipURLs: [String] {
         [

@@ -34,8 +34,8 @@ sys.dont_write_bytecode = True
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JAVA = os.path.join(ROOT, "mobile", "android", "app", "src", "main", "java",
-                    "com", "apythoncontainer", "host")
-SWIFT = os.path.join(ROOT, "mobile", "ios", "APythonContainer", "Sources")
+                    "com", "mobilegateway", "host")
+SWIFT = os.path.join(ROOT, "mobile", "ios", "MobileGateway", "Sources")
 SHIM = os.path.join(ROOT, "mobile", "android", "app", "src", "main", "python",
                     "wb_hub_env.py")
 STRINGS = os.path.join(ROOT, "mobile", "android", "app", "src", "main", "res",
@@ -251,7 +251,7 @@ class IosSyncCoreTests(unittest.TestCase):
 
     def test_ios_bridge_exposes_install(self):
         # iOS 的导入能力落在 Python 桥接层：Swift 通过 wb_hub_ios.install 解 ZIP。
-        bridge = read(os.path.join(ROOT, "mobile", "ios", "APythonContainer",
+        bridge = read(os.path.join(ROOT, "mobile", "ios", "MobileGateway",
                                    "PythonBridge", "wb_hub_ios.py"))
         for fn in ("def install(", "def describe(", "def project_info("):
             self.assertIn(fn, bridge, "iOS 桥接层缺少 %s" % fn)
@@ -264,7 +264,7 @@ class IosContainerTests(unittest.TestCase):
     def setUpClass(cls):
         cls.core_paths = read(os.path.join(SWIFT, "CorePaths.swift"))
         cls.project = read(os.path.join(ROOT, "mobile", "ios", "project.yml"))
-        cls.header = read(os.path.join(SWIFT, "APythonContainer-Bridging-Header.h"))
+        cls.header = read(os.path.join(SWIFT, "MobileGateway-Bridging-Header.h"))
         cls.root_vc = read(os.path.join(SWIFT, "RootViewController.swift"))
 
     def test_bridging_header_only_exposes_cpython(self):
@@ -313,7 +313,7 @@ class LiveArchiveTests(unittest.TestCase):
                        "archive/refs/heads/main.zip" % repo)
                 archive = os.path.join(tmp, tag + ".zip")
                 request = urllib.request.Request(
-                    url, headers={"User-Agent": "APythonContainer-container"})
+                    url, headers={"User-Agent": "MobileGateway-container"})
                 with urllib.request.urlopen(request, timeout=180) as response:
                     data = response.read()
                 self.assertEqual(b"PK", data[:2], "%s 下载到的不是 ZIP" % repo)
@@ -482,7 +482,7 @@ class IosRuntimeBootstrapTests(unittest.TestCase):
         cls.project_bridge = read(os.path.join(SWIFT, "ProjectBridge.swift"))
         cls.py_bridge = read(os.path.join(SWIFT, "PyBridge.swift"))
         cls.root_vc = read(os.path.join(SWIFT, "RootViewController.swift"))
-        cls.hub = read(os.path.join(ROOT, "mobile", "ios", "APythonContainer",
+        cls.hub = read(os.path.join(ROOT, "mobile", "ios", "MobileGateway",
                                     "PythonBridge", "wb_hub_ios.py"))
 
     def test_install_bootstraps_before_calling_python(self):

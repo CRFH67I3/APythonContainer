@@ -165,7 +165,7 @@ jobs:
             echo "::error::缺 WB_ANDROID_KEYSTORE_PASSWORD 或 WB_ANDROID_KEY_ALIAS，无法用固定 keystore 签名"
             exit 1
           fi
-          KS="$RUNNER_TEMP/apythoncontainer.keystore"
+          KS="$RUNNER_TEMP/mobilegateway.keystore"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
           chmod 600 "$KS"
           # 先验一次：口令或别名错了要在这里报，而不是等签名阶段才炸。
@@ -290,6 +290,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: apythoncontainer-android
+          name: mobilegateway-android
           path: mobile/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error

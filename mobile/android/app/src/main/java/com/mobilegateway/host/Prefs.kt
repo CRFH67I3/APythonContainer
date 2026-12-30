@@ -1,4 +1,4 @@
-package com.apythoncontainer.host
+package com.mobilegateway.host
 
 import android.content.Context
 import android.content.SharedPreferences

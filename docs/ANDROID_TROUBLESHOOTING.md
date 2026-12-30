@@ -3,7 +3,7 @@
 English · [中文](ANDROID_TROUBLESHOOTING.zh.md)
 
 > Applies to: 21091116AC, HyperOS 1.0 / Android 13 (API 33)
-> Our own app package: `com.apythoncontainer.host`  SMS forwarder: `cn.ppps.forwarder`
+> Our own app package: `com.mobilegateway.host`  SMS forwarder: `cn.ppps.forwarder`
 > Every conclusion in this document has been verified on a real device; the commands can be copied and run directly.
 
 ## 0. Environment Setup
@@ -13,7 +13,7 @@ export PATH="/c/Users/Admin/AppData/Local/Android/Sdk/platform-tools:$PATH"
 adb devices          # you should see the device serial + device
 ```
 
-All following commands use variables such as `P=com.apythoncontainer.host` to avoid typos in package names.
+All following commands use variables such as `P=com.mobilegateway.host` to avoid typos in package names.
 
 ---
 
@@ -87,7 +87,7 @@ Fix: Settings → Developer options → Background process limit → Standard li
 ### Step 2: Check the Six-Point Keep-Alive Checklist
 
 ```bash
-P=com.apythoncontainer.host
+P=com.mobilegateway.host
 
 adb shell cmd appops get $P 10008                       # autostart, needs allow
 adb shell dumpsys deviceidle whitelist | grep $P        # battery optimization whitelist, must be listed
@@ -118,7 +118,7 @@ Conclusion: on this ROM, **autostart + power-saving policy noRestrict + foregrou
 ### Diagnosis
 
 ```bash
-P=com.apythoncontainer.host
+P=com.mobilegateway.host
 adb shell dumpsys activity services $P | grep -E "isForeground|foregroundNoti"   # isForeground=true
 adb shell cmd notification list | grep $P                                        # but it cannot be found here
 adb shell dumpsys notification | grep -E "numBlocked|numPostedByApp|POST_NOTIFICATIONS"
@@ -154,9 +154,9 @@ adb shell am force-stop com.termux     # am start does not re-post the notificat
 ### Stable Reproduction / Verification
 
 ```bash
-adb shell pm revoke com.apythoncontainer.host android.permission.POST_NOTIFICATIONS
+adb shell pm revoke com.mobilegateway.host android.permission.POST_NOTIFICATIONS
 # launch the app → there should be no notification; then pm grant → return to the foreground → the notification appears and the service was not restarted (the port still returns 200)
-adb shell pm grant com.apythoncontainer.host android.permission.POST_NOTIFICATIONS
+adb shell pm grant com.mobilegateway.host android.permission.POST_NOTIFICATIONS
 ```
 
 ---
@@ -168,13 +168,13 @@ adb shell pm grant com.apythoncontainer.host android.permission.POST_NOTIFICATIO
 ### Confirm CI Matches the Commit
 
 ```bash
-cd /c/Users/Admin/Desktop/Projects/apythoncontainer
+cd /c/Users/Admin/Desktop/Projects/mobilegateway
 git log --oneline -1 && git rev-list --left-right --count origin/main...HEAD   # should be 0  0
 
 # whether "the APK is from the latest code" depends on this, not on HEAD:
 git log -1 --format='%h %s' -- mobile/android/
 
-curl -s "https://api.github.com/repos/CRFH67I3/apythoncontainer/actions/runs?per_page=3" \
+curl -s "https://api.github.com/repos/CRFH67I3/APythonContainer/actions/runs?per_page=3" \
   | python -c "import sys,json;[print(r['name'],r['head_sha'][:7],r['conclusion'],r['created_at']) for r in json.load(sys.stdin)['workflow_runs']]"
 ```
 
@@ -195,12 +195,12 @@ manually and then request it without the token.
 ### Verify That the Version Installed on the Device Is Really This Build
 
 ```bash
-P=$(adb shell pm path com.apythoncontainer.host | tr -d '\r' | sed 's/package://')
+P=$(adb shell pm path com.mobilegateway.host | tr -d '\r' | sed 's/package://')
 adb pull "$P" /tmp/dev.apk && md5sum /tmp/dev.apk
 md5sum /c/Users/Admin/Downloads/wb-apk/app-arm64-release-*.apk      # must be identical to the previous line
 
 # then confirm the new code symbols really are in the package (more reliable than looking at the version number)
-unzip -p /tmp/dev.apk classes.dex | grep -ac "com.apythoncontainer.host.action.REFRESH"
+unzip -p /tmp/dev.apk classes.dex | grep -ac "com.mobilegateway.host.action.REFRESH"
 unzip -p /tmp/dev.apk resources.arsc | grep -ac "后台保活设置"
 ```
 

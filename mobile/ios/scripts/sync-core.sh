@@ -20,7 +20,7 @@ set -eu
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
-RES="$ROOT/mobile/ios/APythonContainer/Resources"
+RES="$ROOT/mobile/ios/MobileGateway/Resources"
 DEST_APP="$RES/app"
 DEST_PY="$RES/python"
 VENDOR="$ROOT/mobile/ios/Vendor/Python.xcframework"
@@ -43,7 +43,7 @@ rm -f "$DEST_APP/dashboard.html"
 
 # 这两份是容器自己的桥接层，不属于网关，必须随包携带。
 cp "$ROOT/mobile/shared/wb_mobile_runtime.py" "$DEST_APP"/
-cp "$ROOT/mobile/ios/APythonContainer/PythonBridge/wb_hub_ios.py" "$DEST_APP"/
+cp "$ROOT/mobile/ios/MobileGateway/PythonBridge/wb_hub_ios.py" "$DEST_APP"/
 
 # 交付前自检：容器桥接层缺一不可；同时**断言包内没有网关源码**。
 for required in wb_mobile_runtime.py wb_hub_ios.py; do

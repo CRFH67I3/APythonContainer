@@ -1,4 +1,4 @@
-package com.apythoncontainer.host
+package com.mobilegateway.host
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -25,9 +25,9 @@ import java.util.concurrent.Executors
 class GatewayService : Service() {
 
     companion object {
-        const val ACTION_START = "com.apythoncontainer.host.action.START"
-        const val ACTION_STOP = "com.apythoncontainer.host.action.STOP"
-        const val ACTION_RESTART = "com.apythoncontainer.host.action.RESTART"
+        const val ACTION_START = "com.mobilegateway.host.action.START"
+        const val ACTION_STOP = "com.mobilegateway.host.action.STOP"
+        const val ACTION_RESTART = "com.mobilegateway.host.action.RESTART"
 
         /**
          * 只重挂常驻通知，不碰 Python 进程。
@@ -36,7 +36,7 @@ class GatewayService : Service() {
          * 早被系统按「无权通知」丢掉，之后不会自动补发——于是进程在跑、通知栏却
          * 空着，ROM 也更容易把它当普通后台应用处理。授权回调发这个动作补一刀。
          */
-        const val ACTION_REFRESH = "com.apythoncontainer.host.action.REFRESH"
+        const val ACTION_REFRESH = "com.mobilegateway.host.action.REFRESH"
 
         private const val CHANNEL_ID = "gateway"
         private const val NOTIFICATION_ID = 8788

@@ -29,7 +29,7 @@ mobile/
 │   └── wb_mobile_runtime.py     # iOS 启动器：沙盒目录、核心同步、证书、start/stop/status
 ├── android/                     # Kotlin 外壳 + Chaquopy（内嵌 CPython 3.13）
 │   ├── app/src/main/
-│   │   ├── java/com/apythoncontainer/host/
+│   │   ├── java/com/mobilegateway/host/
 │   │   │   ├── HubApp.kt            # Application：初始化 CPython
 │   │   │   ├── GatewayBridge.kt     # Kotlin ⇄ Python 通道、项目解压与指针、自动下载
 │   │   │   ├── GatewayProfile.kt    # 接入契约：路径 / 字段 / 远程地址
@@ -42,7 +42,7 @@ mobile/
     ├── project.yml                  # XcodeGen 工程描述
     ├── scripts/sync-core.sh         # 拉取外部 Python 核心 + 铺标准库 + 装 certifi
     ├── scripts/install-python.sh    # 构建后：lib-dynload 的 .so 转 Frameworks/*.framework
-    ├── APythonContainer/Sources/
+    ├── MobileGateway/Sources/
     │   ├── PyBridge.swift           # CPython C API 桥（GIL、PYTHONHOME/PYTHONPATH）
     │   ├── RootViewController.swift  # WKWebView 面板 + 前后台让位
     │   ├── BackgroundKeepAlive.swift # iOS 26 持续后台任务（BGContinuedProcessingTask）
@@ -50,12 +50,12 @@ mobile/
     │   ├── BackgroundSettingsViewController.swift  # 「后台保持」三个开关
     │   ├── CorePaths.swift          # 沙盒路径 / 外壳开关（含远程接入、端口顺延）/ 局域网地址
     │   ├── GatewayProfile.swift     # 与 Android 对齐的接入契约
-    │   ├── APythonContainer-Bridging-Header.h  # #include <Python/Python.h>
+    │   ├── MobileGateway-Bridging-Header.h  # #include <Python/Python.h>
     │   └── AppDelegate.swift
     ├── Shared/GatewayActivityAttributes.swift  # 主 App 与 Widget 共享的活动定义
-    ├── APythonContainerWidget/          # Widget Extension：Live Activity 的锁屏/灵动岛视图
-    ├── APythonContainer/PythonBridge/wb_hub_ios.py
-    └── APythonContainer/Resources/       # 构建时生成（不入库）
+    ├── MobileGatewayWidget/          # Widget Extension：Live Activity 的锁屏/灵动岛视图
+    ├── MobileGateway/PythonBridge/wb_hub_ios.py
+    └── MobileGateway/Resources/       # 构建时生成（不入库）
         ├── app/                      # 核心代码 + 桥接层 + certifi → PYTHONPATH
         └── python/lib/python3.13/    # CPython 标准库 → PYTHONHOME
 ```
@@ -226,7 +226,7 @@ App 内菜单 →「后台保持」有三个开关，对应三种手段：
 - 实时活动的锁屏与灵动岛是**同一张活动**，只能在 App 前台 `request`。所以「锁屏实时活动」
   实际是总开关，关掉即 `end`；「灵动岛显示」通过 `ContentState` 里的标志位控制视图，
   这样不用开 App Group（Widget Extension 直接读 `context.state`）；
-- Live Activity 的视图在 `APythonContainerWidget` 这个 app-extension 里，主包必须把
+- Live Activity 的视图在 `MobileGatewayWidget` 这个 app-extension 里，主包必须把
   `.appex` 嵌进 `PlugIns/`，否则卡片不会出现；
 - 未签名 IPA 里 appex 也是未签名的，用 AltStore / Sideloadly 重签时会一起处理嵌套 bundle；
 - 主 target 的部署版本是 **iOS 15**，而 ActivityKit 要 16.1，所以 `GatewayActivityAttributes`
@@ -364,8 +364,8 @@ python mobile/android/tools/e2e_auto_import.py --keep # 结束后不停 App，�
 | 工作流 | 触发 | 产物 |
 |---|---|---|
 | `.github/workflows/tests.yml` | push / PR | 8 个容器套件，Python 3.9 / 3.12 / 3.13 × Ubuntu / Windows |
-| `.github/workflows/mobile-android.yml` | 改动 `mobile/**` | `apythoncontainer-android`（arm64 / armv7 / x64 各一份 debug + release，共 6 个 APK） |
-| `.github/workflows/mobile-ios.yml` | 改动 `mobile/**` | `apythoncontainer-ios`（未签名 IPA） |
+| `.github/workflows/mobile-android.yml` | 改动 `mobile/**` | `mobilegateway-android`（arm64 / armv7 / x64 各一份 debug + release，共 6 个 APK） |
+| `.github/workflows/mobile-ios.yml` | 改动 `mobile/**` | `mobilegateway-ios`（未签名 IPA） |
 
 两条移动端流水线先做语法门禁（只编译容器桥接层 + 跑容器契约套件）。Android
 断言 **APK 里没有网关源码**（`*.py` / `dashboard.html` / `assets/core/`）且只有

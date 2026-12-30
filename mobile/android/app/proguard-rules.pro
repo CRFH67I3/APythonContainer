@@ -9,12 +9,12 @@
 
 -keep class com.chaquo.python.** { *; }
 
--keep class com.apythoncontainer.host.HubApp { *; }
--keep class com.apythoncontainer.host.MainActivity { *; }
--keep class com.apythoncontainer.host.GatewayService { *; }
+-keep class com.mobilegateway.host.HubApp { *; }
+-keep class com.mobilegateway.host.MainActivity { *; }
+-keep class com.mobilegateway.host.GatewayService { *; }
 
 # 让崩溃栈、日志里的类名与方法名保持原样（不参与改名，但仍可被裁剪）。
--keepnames class com.apythoncontainer.host.**
+-keepnames class com.mobilegateway.host.**
 
 # 网关是纯 Python（标准库），Python 侧不 import 任何 Java 类，
 # 所以不需要为「Python 调用 Java」额外保留什么；这里只关掉随之而来的警告。

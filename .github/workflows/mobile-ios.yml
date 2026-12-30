@@ -109,7 +109,7 @@ jobs:
       - name: Syntax gate (container bridge)
         run: |
           python3 -m compileall -q \
-            mobile/shared mobile/ios/APythonContainer/PythonBridge
+            mobile/shared mobile/ios/MobileGateway/PythonBridge
           # 双形态兼容契约：iOS 的 GatewayProfile 与 Android/Python 端必须对齐。
           python3 tests/_test_gateway_container.py
 
@@ -136,16 +136,16 @@ jobs:
           set -euo pipefail
           chmod +x mobile/ios/scripts/sync-core.sh mobile/ios/scripts/install-python.sh
           mobile/ios/scripts/sync-core.sh
-          ls mobile/ios/APythonContainer/Resources/app | head -5
+          ls mobile/ios/MobileGateway/Resources/app | head -5
           # 标准库必须落在 python/lib/pythonX.Y 这一层，否则运行时 import 全失败。
-          ls -d mobile/ios/APythonContainer/Resources/python/lib/python3.*
+          ls -d mobile/ios/MobileGateway/Resources/python/lib/python3.*
           # 二进制扩展也必须在（_sha1/_hashlib/_socket/_ssl），它们只在设备切片的
           # lib-arm64 下，漏了就是「hashlib has no attribute sha1」。
-          ls mobile/ios/APythonContainer/Resources/python/lib/python3.*/lib-dynload/_sha1*.so
+          ls mobile/ios/MobileGateway/Resources/python/lib/python3.*/lib-dynload/_sha1*.so
           # 容器纯度：Resources/app 里只许有桥接层，不许出现网关源码。
           # 与 Android 的 container_purity 套件对应——这条边界比功能更容易被悄悄破坏。
-          for f in mobile/ios/APythonContainer/Resources/app/wb_*.py \
-                   mobile/ios/APythonContainer/Resources/app/dashboard.html; do
+          for f in mobile/ios/MobileGateway/Resources/app/wb_*.py \
+                   mobile/ios/MobileGateway/Resources/app/dashboard.html; do
             [ -e "$f" ] || continue
             case "$(basename "$f")" in
               wb_mobile_runtime.py|wb_hub_ios.py) continue ;;
@@ -159,7 +159,7 @@ jobs:
       - name: Install CA bundle
         run: |
           set -euo pipefail
-          DEST=mobile/ios/APythonContainer/Resources/app
+          DEST=mobile/ios/MobileGateway/Resources/app
           python3 -m pip install --quiet --disable-pip-version-check --target "$DEST" certifi
           test -f "$DEST/certifi/cacert.pem"
 
@@ -168,15 +168,15 @@ jobs:
           brew install xcodegen
           cd mobile/ios
           xcodegen generate
-          ls -d APythonContainer.xcodeproj
+          ls -d MobileGateway.xcodeproj
 
       - name: Build (unsigned)
         run: |
           set -euo pipefail
           cd mobile/ios
           xcodebuild \
-            -project APythonContainer.xcodeproj \
-            -scheme APythonContainer \
+            -project MobileGateway.xcodeproj \
+            -scheme MobileGateway \
             -configuration Release \
             -destination "generic/platform=iOS" \
             -derivedDataPath build \
@@ -188,7 +188,7 @@ jobs:
       - name: Verify bundle contents
         run: |
           set -euo pipefail
-          APP="mobile/ios/build/Build/Products/Release-iphoneos/APythonContainer.app"
+          APP="mobile/ios/build/Build/Products/Release-iphoneos/MobileGateway.app"
           # 容器只需三样：桥接层在 app/，标准库在 python/lib/，解释器在 Frameworks/。
           # 网关源码**不应**在包里（与 Android 一致，靠 App 内导入），下面另有断言。
           test -f "$APP/app/wb_hub_ios.py"
@@ -218,26 +218,26 @@ jobs:
           fi
           # 实时活动：appex 必须在 PlugIns/ 里，且主包 Info.plist 声明了 Live Activity
           # 与持续后台任务的 identifier（缺任一项，锁屏/灵动岛或后台保活就是静默失效）。
-          test -d "$APP/PlugIns/APythonContainerWidget.appex"
-          test -f "$APP/PlugIns/APythonContainerWidget.appex/APythonContainerWidget"
+          test -d "$APP/PlugIns/MobileGatewayWidget.appex"
+          test -f "$APP/PlugIns/MobileGatewayWidget.appex/MobileGatewayWidget"
           /usr/libexec/PlistBuddy -c "Print :NSSupportsLiveActivities" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers:0" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" \
-            "$APP/PlugIns/APythonContainerWidget.appex/Info.plist"
+            "$APP/PlugIns/MobileGatewayWidget.appex/Info.plist"
           du -sh "$APP"
 
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
           cd mobile/ios
-          APP="build/Build/Products/Release-iphoneos/APythonContainer.app"
+          APP="build/Build/Products/Release-iphoneos/MobileGateway.app"
           rm -rf build/ipa && mkdir -p build/ipa/Payload
           cp -R "$APP" build/ipa/Payload/
           cd build/ipa
           # Payload 必须是 zip 顶层目录，.ipa 就是普通 zip。
           # -X 去掉 uid/额外属性（个别签名工具会因此解析出错），
           # -y 保留符号链接（Frameworks 里有），-r 递归。
-          IPA="../../APythonContainer-${{ steps.version.outputs.value }}-unsigned.ipa"
+          IPA="../../MobileGateway-${{ steps.version.outputs.value }}-unsigned.ipa"
           rm -f "$IPA"
           zip -qryX "$IPA" Payload
           # 结构自检：签名工具报「找不到 Payload」基本都是这里不对，
@@ -260,6 +260,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: apythoncontainer-ios
+          name: mobilegateway-ios
           path: mobile/ios/*.ipa
           if-no-files-found: error

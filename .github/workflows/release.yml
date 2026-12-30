@@ -125,17 +125,17 @@ jobs:
           for apk in raw-mobile-android/*/*/release/*.apk raw-mobile-android/*/*/*/release/*.apk; do
             [ -f "$apk" ] || continue
             flavor=$(basename "$(dirname "$(dirname "$apk")")")
-            cp "$apk" "dist/apythoncontainer-android-${TAG}-${flavor}.apk"
+            cp "$apk" "dist/mobilegateway-android-${TAG}-${flavor}.apk"
           done
           for apk in raw-mobile-android/*/*/debug/*.apk raw-mobile-android/*/*/*/debug/*.apk; do
             [ -f "$apk" ] || continue
             flavor=$(basename "$(dirname "$(dirname "$apk")")")
-            cp "$apk" "dist/apythoncontainer-android-${TAG}-${flavor}-debug.apk"
+            cp "$apk" "dist/mobilegateway-android-${TAG}-${flavor}-debug.apk"
           done
           # iOS：未签名 IPA，文件名写明。
           for ipa in raw-mobile-ios/**/*.ipa raw-mobile-ios/*.ipa; do
             [ -f "$ipa" ] || continue
-            cp "$ipa" "dist/apythoncontainer-ios-${TAG}-unsigned.ipa"
+            cp "$ipa" "dist/mobilegateway-ios-${TAG}-unsigned.ipa"
           done
           ls -lh dist
           # 期望 6 个 APK（arm64 / armv7 / x64 × release+debug）+ 1 个 IPA = 7。
@@ -151,7 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<EOF
-          APythonContainer ${TAG}
+          MobileGateway ${TAG}
 
           容器版本：${VERSION}
 
@@ -159,13 +159,13 @@ jobs:
 
           | 文件 | 适用 |
           |---|---|
-          | \`apythoncontainer-android-${TAG}-arm64.apk\` | Android 手机（绝大多数设备，release 版） |
-          | \`apythoncontainer-android-${TAG}-armv7.apk\` | 32 位老设备（release 版） |
-          | \`apythoncontainer-android-${TAG}-x64.apk\` | Android 模拟器 / x86_64 设备（release 版） |
-          | \`apythoncontainer-android-${TAG}-arm64-debug.apk\` | 排查问题用的调试包 |
-          | \`apythoncontainer-android-${TAG}-armv7-debug.apk\` | 32 位老设备的调试包 |
-          | \`apythoncontainer-android-${TAG}-x64-debug.apk\` | 模拟器调试包 |
-          | \`apythoncontainer-ios-${TAG}-unsigned.ipa\` | iOS，**未签名**，需自行签名 |
+          | \`mobilegateway-android-${TAG}-arm64.apk\` | Android 手机（绝大多数设备，release 版） |
+          | \`mobilegateway-android-${TAG}-armv7.apk\` | 32 位老设备（release 版） |
+          | \`mobilegateway-android-${TAG}-x64.apk\` | Android 模拟器 / x86_64 设备（release 版） |
+          | \`mobilegateway-android-${TAG}-arm64-debug.apk\` | 排查问题用的调试包 |
+          | \`mobilegateway-android-${TAG}-armv7-debug.apk\` | 32 位老设备的调试包 |
+          | \`mobilegateway-android-${TAG}-x64-debug.apk\` | 模拟器调试包 |
+          | \`mobilegateway-ios-${TAG}-unsigned.ipa\` | iOS，**未签名**，需自行签名 |
 
           ## 说明
 
@@ -174,7 +174,7 @@ jobs:
             只对 Python 3.11 及更早提供 32 位解释器，使用 Python 3.11。
           - 所有安卓包统一使用同一份固定 keystore 签名，因此后续版本可直接覆盖安装。
             安装前请先卸载其它签名的同包名版本。
-          - 包名 \`com.apythoncontainer.host\`。
+          - 包名 \`com.mobilegateway.host\`。
           - iOS 是未签名 IPA：用 AltStore / Sideloadly 等工具自行签名安装。
           - 首次打开需要联网导入网关项目（自动导入或手动选 ZIP）。
           EOF
@@ -188,7 +188,7 @@ jobs:
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "APythonContainer ${TAG}" --notes-file notes.md --latest
+              --title "MobileGateway ${TAG}" --notes-file notes.md --latest
             echo "已创建 release $TAG"
           fi
 

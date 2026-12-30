@@ -1,4 +1,4 @@
-package com.apythoncontainer.host
+package com.mobilegateway.host
 
 import android.content.Context
 import com.chaquo.python.Python
@@ -216,7 +216,7 @@ object GatewayBridge {
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
             connection.instanceFollowRedirects = false
-            connection.setRequestProperty("User-Agent", "APythonContainer-Android")
+            connection.setRequestProperty("User-Agent", "MobileGateway-Android")
             connection.setRequestProperty("Accept", "application/zip,application/octet-stream,*/*")
             val code = connection.responseCode
             if (code in 300..399) {

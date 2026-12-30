@@ -3,7 +3,7 @@
 中文 · [English](ANDROID_TROUBLESHOOTING.md)
 
 > 适用设备：21091116AC，HyperOS 1.0 / Android 13（API 33）
-> 自家应用包名：`com.apythoncontainer.host`　短信转发器：`cn.ppps.forwarder`
+> 自家应用包名：`com.mobilegateway.host`　短信转发器：`cn.ppps.forwarder`
 > 本文所有结论均在真机验证过，命令可直接复制执行。
 
 ## 0. 环境准备
@@ -13,7 +13,7 @@ export PATH="/c/Users/Admin/AppData/Local/Android/Sdk/platform-tools:$PATH"
 adb devices          # 应看到设备号 + device
 ```
 
-后续命令统一用 `P=com.apythoncontainer.host` 这类变量，避免手打错包名。
+后续命令统一用 `P=com.mobilegateway.host` 这类变量，避免手打错包名。
 
 ---
 
@@ -85,7 +85,7 @@ adb shell dumpsys activity | grep -E "CUR_MAX_CACHED_PROCESSES|CUR_MAX_EMPTY_PRO
 ### 第二步：核对保活六件套
 
 ```bash
-P=com.apythoncontainer.host
+P=com.mobilegateway.host
 
 adb shell cmd appops get $P 10008                       # 自启动，需 allow
 adb shell dumpsys deviceidle whitelist | grep $P        # 电池优化白名单，需在列
@@ -116,7 +116,7 @@ adb shell dumpsys activity processes | grep -A3 $P      # oom adj 200 或 negati
 ### 判据
 
 ```bash
-P=com.apythoncontainer.host
+P=com.mobilegateway.host
 adb shell dumpsys activity services $P | grep -E "isForeground|foregroundNoti"   # isForeground=true
 adb shell cmd notification list | grep $P                                        # 但这里查不到
 adb shell dumpsys notification | grep -E "numBlocked|numPostedByApp|POST_NOTIFICATIONS"
@@ -152,9 +152,9 @@ adb shell am force-stop com.termux     # am start 不会重发通知，必须 fo
 ### 稳定复现 / 验证手法
 
 ```bash
-adb shell pm revoke com.apythoncontainer.host android.permission.POST_NOTIFICATIONS
+adb shell pm revoke com.mobilegateway.host android.permission.POST_NOTIFICATIONS
 # 启动 App → 应无通知；再 pm grant → 回前台 → 通知出现，且服务未重启（端口仍 200）
-adb shell pm grant com.apythoncontainer.host android.permission.POST_NOTIFICATIONS
+adb shell pm grant com.mobilegateway.host android.permission.POST_NOTIFICATIONS
 ```
 
 ---
@@ -166,13 +166,13 @@ adb shell pm grant com.apythoncontainer.host android.permission.POST_NOTIFICATIO
 ### 确认 CI 与提交对应
 
 ```bash
-cd /c/Users/Admin/Desktop/Projects/apythoncontainer
+cd /c/Users/Admin/Desktop/Projects/mobilegateway
 git log --oneline -1 && git rev-list --left-right --count origin/main...HEAD   # 应为 0  0
 
 # 判断「APK 是不是最新代码」要看这个，不是看 HEAD：
 git log -1 --format='%h %s' -- mobile/android/
 
-curl -s "https://api.github.com/repos/CRFH67I3/apythoncontainer/actions/runs?per_page=3" \
+curl -s "https://api.github.com/repos/CRFH67I3/APythonContainer/actions/runs?per_page=3" \
   | python -c "import sys,json;[print(r['name'],r['head_sha'][:7],r['conclusion'],r['created_at']) for r in json.load(sys.stdin)['workflow_runs']]"
 ```
 
@@ -192,12 +192,12 @@ curl -s "https://api.github.com/repos/CRFH67I3/apythoncontainer/actions/runs?per
 ### 校验设备上装的到底是不是这一版
 
 ```bash
-P=$(adb shell pm path com.apythoncontainer.host | tr -d '\r' | sed 's/package://')
+P=$(adb shell pm path com.mobilegateway.host | tr -d '\r' | sed 's/package://')
 adb pull "$P" /tmp/dev.apk && md5sum /tmp/dev.apk
 md5sum /c/Users/Admin/Downloads/wb-apk/app-arm64-release-*.apk      # 应与上一行完全一致
 
 # 再确认新代码符号真的在包里（比看版本号可靠）
-unzip -p /tmp/dev.apk classes.dex | grep -ac "com.apythoncontainer.host.action.REFRESH"
+unzip -p /tmp/dev.apk classes.dex | grep -ac "com.mobilegateway.host.action.REFRESH"
 unzip -p /tmp/dev.apk resources.arsc | grep -ac "后台保活设置"
 ```
 

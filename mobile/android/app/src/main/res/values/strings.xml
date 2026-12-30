@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">APythonContainer</string>
+    <string name="app_name">MobileGateway</string>
     <string name="menu_more">更多</string>
 
     <!-- 状态栏 -->
@@ -37,7 +37,7 @@
     <string name="update_failed">更新失败：%1$s</string>
 
     <!-- 通知 -->
-    <string name="notif_title">APythonContainer</string>
+    <string name="notif_title">MobileGateway</string>
     <string name="notif_channel">网关运行状态</string>
     <string name="notif_channel_desc">常驻通知，用于保持网关在后台可用</string>
     <string name="notif_starting">正在启动…</string>
@@ -111,7 +111,7 @@
     <string name="about_app_version">App 版本：%1$s</string>
     <!-- 本容器自己的仓库地址；点击可直接在浏览器里打开 -->
     <string name="about_repo">仓库地址：%1$s</string>
-    <string name="about_body">APythonContainer 是网关宿主容器：App 提供 CPython 环境、常驻托管与面板外壳，仓库本身不含网关源码。导入 Python 型网关项目 ZIP（自动更新或手动选择）即可本机运行、热更新；需要连别的设备时打开「连接外部网关」。账号、配额、模型目录与用量统计都在网关那一侧处理。</string>
+    <string name="about_body">MobileGateway 是网关宿主容器：App 提供 CPython 环境、常驻托管与面板外壳，仓库本身不含网关源码。导入 Python 型网关项目 ZIP（自动更新或手动选择）即可本机运行、热更新；需要连别的设备时打开「连接外部网关」。账号、配额、模型目录与用量统计都在网关那一侧处理。</string>
 
     <!-- 打开 App 时检测网关更新（默认关，见 settings_update_check 开关） -->
     <string name="settings_update_check">打开 App 时检查网关更新（有更新才提示）</string>

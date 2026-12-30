@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "APythonContainer"
+rootProject.name = "MobileGateway"
 include(":app")

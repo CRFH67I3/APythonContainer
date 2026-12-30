@@ -112,7 +112,7 @@ for so in "$DYNLOAD"/*.so; do
             cp "$VENDOR/build/iOS-dylib-Info-template.plist" "$fw/Info.plist"
             plutil -replace CFBundleExecutable -string "$module" "$fw/Info.plist"
             plutil -replace CFBundleIdentifier \
-                -string "$(printf '%s.%s' "${PRODUCT_BUNDLE_IDENTIFIER:-com.apythoncontainer.host}" "$module" | tr '_' '-')" \
+                -string "$(printf '%s.%s' "${PRODUCT_BUNDLE_IDENTIFIER:-com.mobilegateway.host}" "$module" | tr '_' '-')" \
                 "$fw/Info.plist"
         else
             cat > "$fw/Info.plist" <<PLIST
@@ -122,7 +122,7 @@ for so in "$DYNLOAD"/*.so; do
 <dict>
 	<key>CFBundleDevelopmentRegion</key><string>en</string>
 	<key>CFBundleExecutable</key><string>$module</string>
-	<key>CFBundleIdentifier</key><string>com.apythoncontainer.host.$module</string>
+	<key>CFBundleIdentifier</key><string>com.mobilegateway.host.$module</string>
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>1.0</string>

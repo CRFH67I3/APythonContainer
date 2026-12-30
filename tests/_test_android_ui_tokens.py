@@ -32,7 +32,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANDROID = os.path.join(ROOT, "mobile", "android")
 RES = os.path.join(ANDROID, "app", "src", "main", "res")
-JAVA = os.path.join(ANDROID, "app", "src", "main", "java", "com", "apythoncontainer", "host")
+JAVA = os.path.join(ANDROID, "app", "src", "main", "java", "com", "mobilegateway", "host")
 
 
 def read(path):

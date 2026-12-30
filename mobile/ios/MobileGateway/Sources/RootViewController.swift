@@ -893,7 +893,7 @@ final class RootViewController: UIViewController {
         lines.append("网关地址：\(GatewayProfile.base)")
         lines.append("")
         lines.append("""
-        APythonContainer 是网关宿主容器：仓库本身不含网关源码，只提供内嵌 CPython、\
+        MobileGateway 是网关宿主容器：仓库本身不含网关源码，只提供内嵌 CPython、\
         常驻托管与面板外壳。导入的网关由 CPython 托管；也可以连到电脑 / 服务器上已运行的实例。
         """)
 
