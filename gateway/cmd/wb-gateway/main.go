@@ -22,8 +22,6 @@ import (
 	"workbuddy2api-hub/wb-gateway/internal/dispatch"
 )
 
-// goBuildRef 是随包构建的标记：CI 用 -X main.goBuildRef=<upstream sha> 写入，
-// 便于在 APK 的 libwb_gateway.so 里确认它来自哪次上游 Go 提交。
 var goBuildRef = "local"
 
 const (
