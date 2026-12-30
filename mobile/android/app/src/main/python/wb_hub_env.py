@@ -36,6 +36,11 @@ MARKER = "wb_proxy.py"
 PANEL = "dashboard.html"
 LOG_NAME = "gateway.log"
 
+#: 新版源码布局（v2.9.x 起）：Python 在 `backend/`，面板在 `frontend/`。
+#: 仓库根不再直接含 `wb_proxy.py`，所以「项目根」与「Python 模块目录」要分开认。
+BACKEND_DIR = "backend"
+FRONTEND_DIR = "frontend"
+
 KIND_PYTHON = "python"
 DEFAULT_PORT_PYTHON = 8788
 _STATE_LOCK = threading.RLock()
@@ -109,21 +114,48 @@ def _prune_sys_path(core, projects_dir):
     sys.path[:] = kept
 
 
+def _layout(root):
+    """认出一个目录属于哪种网关项目布局；不是项目根就返回 None。
+
+    两种布局：
+      * 旧布局（≤ v2.8）——Python 与面板都在仓库根：`wb_proxy.py` +
+        `dashboard.html` 就在 `root` 下；
+      * 新版源码布局（v2.9.x 起）——`backend/wb_proxy.py` +
+        `frontend/dashboard.html`，仓库根只有子目录。
+
+    返回 `{"root", "backend", "frontend"}`：`root` 是仓库根（相对路径基准），
+    `backend` 是 Python 模块目录（要进 `sys.path`），`frontend` 是面板目录。
+    旧布局下三者相同。
+    """
+    if not root or not os.path.isdir(root):
+        return None
+    # 旧布局：入口就在根下
+    if os.path.isfile(os.path.join(root, MARKER)):
+        return {"root": root, "backend": root, "frontend": root}
+    # 新版：backend/ 下有入口（frontend 可缺，缺了面板自检会报出来）
+    backend = os.path.join(root, BACKEND_DIR)
+    if os.path.isfile(os.path.join(backend, MARKER)):
+        frontend = os.path.join(root, FRONTEND_DIR)
+        if not os.path.isdir(frontend):
+            frontend = backend
+        return {"root": root, "backend": backend, "frontend": frontend}
+    return None
+
+
 def _kind_at(root):
     """目录本身是不是一个网关项目根；不是就返回空串。"""
-    if os.path.isfile(os.path.join(root, MARKER)):
-        return KIND_PYTHON
-    return ""
+    return KIND_PYTHON if _layout(root) else ""
 
 
 def _find_root(base):
-    """在解压目录里找 Python 网关的项目根。
+    """在解压目录里找网关的项目根。
 
     GitHub 的 Download ZIP 会多套一层 `<repo>-main/`，直接解压出来的目录本身
-    不含入口文件，所以要往下探一层（也只探一层：再深就不是仓库结构了，多半是
-    用户压错了东西）。
+    不是项目根，所以要往下探一层（也只探一层：再深就不是仓库结构了，多半是
+    用户压错了东西）。往下一层要同时认两种布局——旧版看根下 `wb_proxy.py`，
+    新版看 `backend/wb_proxy.py`（见 [_layout]）。
     """
-    if _kind_at(base):
+    if _layout(base):
         return base
     try:
         entries = sorted(os.listdir(base))
@@ -131,7 +163,7 @@ def _find_root(base):
         return ""
     for name in entries:
         candidate = os.path.join(base, name)
-        if os.path.isdir(candidate) and _kind_at(candidate):
+        if os.path.isdir(candidate) and _layout(candidate):
             return candidate
     return ""
 
@@ -139,12 +171,13 @@ def _find_root(base):
 def project_info(root):
     """读导入项目自身的版本号，顺带自检面板。"""
     root = os.path.abspath(root or "")
-    kind = _kind_at(root)
-    if not kind:
+    layout = _layout(root)
+    if not layout:
         return {"ok": False,
-                "error": "目录里没有 %s，看起来不是 Python 网关项目" % MARKER}
+                "error": "目录里没有 %s（也没有 %s/%s），看起来不是 Python 网关项目"
+                         % (MARKER, BACKEND_DIR, MARKER)}
     version = ""
-    entry = os.path.join(root, MARKER)
+    entry = os.path.join(layout["backend"], MARKER)
     try:
         # wb_proxy.py 有两万多行，server_version 在文件靠后的位置：逐行扫，
         # 命中就停，别把整个文件读进内存（手机上内存比磁盘紧张）。
@@ -158,7 +191,7 @@ def project_info(root):
                     break
     except Exception:
         pass
-    has_panel = os.path.isfile(os.path.join(root, PANEL))
+    has_panel = os.path.isfile(os.path.join(layout["frontend"], PANEL))
     try:
         files = len(os.listdir(root))
     except OSError:
@@ -348,7 +381,12 @@ def _configure(project, data):
     """
     global _HOME, _CORE, _LOGS
     home = os.path.abspath(data)
-    core = os.path.abspath(project)
+    project = os.path.abspath(project)
+    layout = _layout(project)
+    # core 指向 Python 模块目录：旧布局是项目根本身，新布局是 backend/。
+    # 它要进 sys.path，wb_mobile_runtime 的 sync_core 也从这里找 wb_*.py。
+    core = layout["backend"] if layout else project
+    root = layout["root"] if layout else project
     _HOME, _CORE = home, core
     _LOGS = os.path.join(home, "logs")
     for sub in ("accounts", "usage", "catalog", "logs", "tmp"):
@@ -361,6 +399,10 @@ def _configure(project, data):
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
     os.environ["HOME"] = home
     os.environ["TMPDIR"] = os.path.join(home, "tmp")
+    # 新版 wb_layout 靠「backend 的父目录下有 frontend」判定源码布局（SOURCE），
+    # 用它定位 dashboard.html / data/。容器解压后层级是 <时间戳>/<repo>-main/，
+    # 不会被误判；这里不做额外改写，标出来便于排查。
+    os.environ["WB_APP_PROJECT_ROOT"] = root
 
     _bind_stdio(os.path.join(_LOGS, LOG_NAME))
     trust = _bind_trust_store()

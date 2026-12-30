@@ -12,10 +12,21 @@ import Foundation
 enum ProjectBridge {
 
     /// 当前生效的项目根（存在指针文件且目录里确实有入口文件时才算数）。
+    ///
+    /// 两种布局都认：旧版 `wb_proxy.py` 在项目根；新版（v2.9.x 起）在
+    /// `backend/wb_proxy.py`。`wb_mobile_runtime.layout_of` 会按同一条规则
+    /// 找 Python 模块与面板。
     static var currentRoot: String? {
         guard let path = Settings.projectPath, !path.isEmpty else { return nil }
-        let marker = (path as NSString).appendingPathComponent("wb_proxy.py")
-        return FileManager.default.fileExists(atPath: marker) ? path : nil
+        let fm = FileManager.default
+        if fm.fileExists(atPath: (path as NSString).appendingPathComponent("wb_proxy.py")) {
+            return path
+        }
+        if fm.fileExists(atPath: (path as NSString)
+            .appendingPathComponent("backend/wb_proxy.py")) {
+            return path
+        }
+        return nil
     }
 
     /// 交给解释器的 core 路径：导入过项目就用项目目录，否则退回包内桥接层目录。

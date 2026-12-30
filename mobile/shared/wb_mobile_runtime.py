@@ -32,6 +32,10 @@ CORE_PREFIX = "wb_"
 MANIFEST_NAME = ".core-manifest.json"
 LOG_NAME = "gateway.log"
 
+#: 新版源码布局（v2.9.x 起）：Python 在 `backend/`，面板在 `frontend/`。
+BACKEND_DIR = "backend"
+FRONTEND_DIR = "frontend"
+
 _STATE_LOCK = threading.RLock()
 _SERVER = None
 _THREAD = None
@@ -49,16 +53,58 @@ _WB = None
 # --------------------------------------------------------------------------
 # 目录与运行环境
 # --------------------------------------------------------------------------
+def layout_of(root):
+    """认出一个目录属于哪种网关项目布局；不是项目根就返回 None。
+
+    两种布局：
+      * 旧布局（≤ v2.8）——Python 与面板都在仓库根：`wb_proxy.py` +
+        `dashboard.html` 就在 `root` 下；
+      * 新版源码布局（v2.9.x 起）——`backend/wb_proxy.py` +
+        `frontend/dashboard.html`。
+
+    返回 `{"root", "backend", "frontend"}`：`root` 是仓库根，`backend` 是
+    Python 模块目录（要进 `sys.path`），`frontend` 是面板目录。旧布局下三者相同。
+    """
+    if not root or not os.path.isdir(root):
+        return None
+    if os.path.isfile(os.path.join(root, "wb_proxy.py")):
+        return {"root": root, "backend": root, "frontend": root}
+    backend = os.path.join(root, BACKEND_DIR)
+    if os.path.isfile(os.path.join(backend, "wb_proxy.py")):
+        frontend = os.path.join(root, FRONTEND_DIR)
+        if not os.path.isdir(frontend):
+            frontend = backend
+        return {"root": root, "backend": backend, "frontend": frontend}
+    return None
+
+
 def _core_files(src_dir):
-    """列出核心文件名：wb_*.py + dashboard.html（与导入 ZIP 的口径一致）。"""
+    """列出核心文件名：wb_*.py + dashboard.html（与导入 ZIP 的口径一致）。
+
+    新版把两者分到了 `backend/` 与 `frontend/`：传入项目根时两处都找；传入的
+    已经是 `backend/` 目录就只看它自己。
+    """
     names = []
-    try:
-        entries = sorted(os.listdir(src_dir))
-    except OSError:
-        return names
-    for name in entries:
-        if name == CORE_HTML or (name.startswith(CORE_PREFIX) and name.endswith(".py")):
-            names.append(name)
+
+    def _list(directory, want_panel=True):
+        try:
+            entries = sorted(os.listdir(directory))
+        except OSError:
+            return
+        for name in entries:
+            if (want_panel and name == CORE_HTML) or (
+                    name.startswith(CORE_PREFIX) and name.endswith(".py")):
+                if name not in names:
+                    names.append(name)
+
+    _list(src_dir)
+    layout = layout_of(src_dir)
+    if layout and layout["backend"] != src_dir:
+        # 源码布局：Python 在 backend/，面板在 frontend/
+        _list(layout["backend"], want_panel=False)
+        _list(layout["frontend"], want_panel=True)
+        # 两处同名时 backend 优先（面板只在 frontend 有，不会冲突）
+        names = sorted(set(names))
     return names
 
 
@@ -73,6 +119,25 @@ def _sha1(path):
     return digest.hexdigest()
 
 
+def _core_sources(src_dir):
+    """给每个核心文件名找出它在磁盘上的源路径（两种布局都认）。"""
+    src_dir = os.path.abspath(src_dir)
+    layout = layout_of(src_dir)
+    out = {}
+    if layout and layout["backend"] != src_dir:
+        for name in _core_files(src_dir):
+            # 面板在 frontend，Python 模块在 backend
+            for base in (layout["backend"], layout["frontend"]):
+                candidate = os.path.join(base, name)
+                if os.path.isfile(candidate):
+                    out[name] = candidate
+                    break
+    else:
+        for name in _core_files(src_dir):
+            out[name] = os.path.join(src_dir, name)
+    return out
+
+
 def sync_core(src_dir, dst_dir, force=False):
     """把只读包体内的核心源码同步到可写目录。
 
@@ -83,9 +148,10 @@ def sync_core(src_dir, dst_dir, force=False):
     src_dir = os.path.abspath(src_dir)
     dst_dir = os.path.abspath(dst_dir)
     os.makedirs(dst_dir, exist_ok=True)
+    sources = _core_sources(src_dir)
     current = {}
-    for name in _core_files(src_dir):
-        current[name] = _sha1(os.path.join(src_dir, name))
+    for name, path in sources.items():
+        current[name] = _sha1(path)
 
     manifest_path = os.path.join(dst_dir, MANIFEST_NAME)
     previous = {}
@@ -102,7 +168,7 @@ def sync_core(src_dir, dst_dir, force=False):
         if previous.get(name) == digest and os.path.exists(target):
             continue
         tmp = target + ".tmp"
-        with open(os.path.join(src_dir, name), "rb") as src, open(tmp, "wb") as dst:
+        with open(sources[name], "rb") as src, open(tmp, "wb") as dst:
             while True:
                 chunk = src.read(1 << 20)
                 if not chunk:

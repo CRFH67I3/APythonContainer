@@ -62,11 +62,17 @@ object GatewayBridge {
 
     fun projectsDir(context: Context): File = File(dataDir(context), "projects").also { it.mkdirs() }
 
-    /** 当前生效的项目根；指针存在但目录被删（清过数据）时返回 null。 */
+    /** 当前生效的项目根；指针存在但目录被删（清过数据）时返回 null。
+     *
+     * 两种布局都认：旧版 `wb_proxy.py` 在项目根；新版（v2.9.x 起）在
+     * `backend/wb_proxy.py`（面板在 `frontend/`）。
+     */
     fun projectRoot(context: Context): File? {
         val path = Prefs.projectPath(context) ?: return null
         val dir = File(path)
-        return if (File(dir, MARKER).isFile) dir else null
+        if (File(dir, MARKER).isFile) return dir
+        if (File(dir, "backend/$MARKER").isFile) return dir
+        return null
     }
 
     /**

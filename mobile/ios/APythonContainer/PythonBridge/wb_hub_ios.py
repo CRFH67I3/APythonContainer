@@ -158,6 +158,9 @@ def log_tail(raw):
 # --------------------------------------------------------------------------
 MARKER = "wb_proxy.py"
 PANEL = "dashboard.html"
+#: 新版源码布局（v2.9.x 起）：Python 在 `backend/`，面板在 `frontend/`。
+BACKEND_DIR = "backend"
+FRONTEND_DIR = "frontend"
 KIND_PYTHON = "python"
 DEFAULT_PORT_PYTHON = 8788
 
@@ -168,16 +171,33 @@ def _projects_dir(data):
     return path
 
 
+def _layout(root):
+    """认出一个目录属于哪种网关项目布局；不是项目根就返回 None。
+
+    与 Android `wb_hub_env._layout`、共享 `wb_mobile_runtime.layout_of` 同义：
+    旧布局的 `wb_proxy.py` 在仓库根，新布局在 `backend/`、面板在 `frontend/`。
+    """
+    if not root or not os.path.isdir(root):
+        return None
+    if os.path.isfile(os.path.join(root, MARKER)):
+        return {"root": root, "backend": root, "frontend": root}
+    backend = os.path.join(root, BACKEND_DIR)
+    if os.path.isfile(os.path.join(backend, MARKER)):
+        frontend = os.path.join(root, FRONTEND_DIR)
+        if not os.path.isdir(frontend):
+            frontend = backend
+        return {"root": root, "backend": backend, "frontend": frontend}
+    return None
+
+
 def _kind_at(root):
     """目录本身是不是一个网关项目根；不是就返回空串。"""
-    if os.path.isfile(os.path.join(root, MARKER)):
-        return KIND_PYTHON
-    return ""
+    return KIND_PYTHON if _layout(root) else ""
 
 
 def _find_root(base):
     """在解压目录里找项目根（GitHub 的 ZIP 会多套一层 `<repo>-main/`）。"""
-    if _kind_at(base):
+    if _layout(base):
         return base
     try:
         entries = sorted(os.listdir(base))
@@ -185,7 +205,7 @@ def _find_root(base):
         return ""
     for name in entries:
         candidate = os.path.join(base, name)
-        if os.path.isdir(candidate) and _kind_at(candidate):
+        if os.path.isdir(candidate) and _layout(candidate):
             return candidate
     return ""
 
@@ -207,12 +227,13 @@ def _safe_members(zf):
 def project_info(root):
     """读项目版本，顺带自检面板。"""
     root = os.path.abspath(root or "")
-    kind = _kind_at(root)
-    if not kind:
+    layout = _layout(root)
+    if not layout:
         return {"ok": False,
-                "error": "目录里没有 %s，看起来不是 Python 网关项目" % MARKER}
+                "error": "目录里没有 %s（也没有 %s/%s），看起来不是 Python 网关项目"
+                         % (MARKER, BACKEND_DIR, MARKER)}
     version = ""
-    entry = os.path.join(root, MARKER)
+    entry = os.path.join(layout["backend"], MARKER)
     try:
         import re
         with open(entry, "r", encoding="utf-8", errors="replace") as fh:
@@ -234,7 +255,7 @@ def project_info(root):
         "root": root,
         "kind": KIND_PYTHON,
         "version": version,
-        "has_panel": os.path.isfile(os.path.join(root, PANEL)),
+        "has_panel": os.path.isfile(os.path.join(layout["frontend"], PANEL)),
         "files": files,
         "default_port": DEFAULT_PORT_PYTHON,
     }

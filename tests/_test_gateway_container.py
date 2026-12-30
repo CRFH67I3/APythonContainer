@@ -399,6 +399,76 @@ class LaunchUpdateCheckTests(unittest.TestCase):
             self.assertIn('name="%s"' % name, self.strings)
 
 
+class SourceLayoutTests(unittest.TestCase):
+    """上游 v2.9.x 起把源码拆进 backend/ 与 frontend/ 的布局。
+
+    容器必须同时认两种布局：旧版入口在仓库根，新版在 `backend/wb_proxy.py` +
+    `frontend/dashboard.html`。认不出新版就等于「用户一更新网关就装不上」。
+    """
+
+    NEW_ENTRIES = {
+        "backend/wb_proxy.py": '# new layout\nserver_version = "wb-proxy/2.9.5"\n',
+        "backend/wb_usage_io.py": "# companion module\n",
+        "frontend/dashboard.html": "<html data-ui='next'><body>panel</body></html>",
+        "README.md": "# repo\n",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="gw-layout-")
+        self.addCleanup(self.tmp.cleanup)
+        self.shim = load_shim()
+        self.projects = os.path.join(self.tmp.name, "projects")
+
+    def install(self, outer, entries):
+        archive = make_archive(os.path.join(self.tmp.name, "source.zip"),
+                               outer, entries)
+        return self.shim.install(archive, self.projects)
+
+    def test_new_layout_is_recognised_with_version_and_panel(self):
+        result = self.install("workbuddy2api-hub-main", self.NEW_ENTRIES)
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual("2.9.5", result["version"])
+        self.assertTrue(result["has_panel"], "面板在 frontend/ 下也要认出来")
+        self.assertEqual("python", result["kind"])
+        # 项目根是仓库根（不是 backend），面板与模块都在它下面
+        self.assertTrue(os.path.isfile(
+            os.path.join(result["root"], "backend", "wb_proxy.py")))
+        self.assertTrue(os.path.isfile(
+            os.path.join(result["root"], "frontend", "dashboard.html")))
+
+    def test_both_layouts_are_recognised(self):
+        # 旧布局（入口在根）与新布局（入口在 backend/）各一份都能装
+        old = self.install("legacy-main", PYTHON_ENTRIES)
+        new = self.install("new-main", self.NEW_ENTRIES)
+        self.assertTrue(old.get("ok"), old)
+        self.assertTrue(new.get("ok"), new)
+        self.assertEqual("2.0.0", old["version"])
+        self.assertEqual("2.9.5", new["version"])
+
+    def test_layout_helper_reports_backend_and_frontend(self):
+        # 布局识别要能把「Python 模块目录」与「面板目录」分开给出来
+        result = self.install("workbuddy2api-hub-main", self.NEW_ENTRIES)
+        layout = self.shim._layout(result["root"])
+        self.assertIsNotNone(layout)
+        self.assertTrue(layout["backend"].endswith(os.path.join("", "backend")))
+        self.assertTrue(layout["frontend"].endswith(os.path.join("", "frontend")))
+        self.assertEqual(result["root"], layout["root"])
+
+    def test_project_root_accepts_both_layouts_in_shells(self):
+        # Android 的 projectRoot 与 iOS 的 currentRoot 都要认两种布局
+        bridge = read(os.path.join(JAVA, "GatewayBridge.kt"))
+        self.assertIn('File(dir, "backend/$MARKER")', bridge)
+        swift = read(os.path.join(SWIFT, "ProjectBridge.swift"))
+        self.assertIn("backend/wb_proxy.py", swift)
+
+    def test_shared_runtime_syncs_both_layouts(self):
+        # 共享运行时（iOS 走它）也要能从 backend/ 与 frontend/ 取文件
+        shared = read(os.path.join(ROOT, "mobile", "shared", "wb_mobile_runtime.py"))
+        self.assertIn("def layout_of(", shared)
+        self.assertIn('BACKEND_DIR = "backend"', shared)
+        self.assertIn("def _core_sources(", shared)
+
+
 class IosRuntimeBootstrapTests(unittest.TestCase):
     """iOS 首次安装的死锁回归。
 
