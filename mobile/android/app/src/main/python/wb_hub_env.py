@@ -592,6 +592,11 @@ def start(project, data, port, lan, library_dir=None):
             # WB_GATEWAY_ENGINE 选 python / go，go 缺席或失败时回退 Python。
             # 它内部阻塞（Python 的 serve_forever 或 hybrid 监督循环），因此
             # 放进 daemon 线程跑；stop() 通过上游的 manager/supervisor 关停。
+            _log_line("[container] engine=%s bin=%s exists=%s libdir=%s" % (
+                os.environ.get("WB_GATEWAY_ENGINE", ""),
+                os.environ.get("WB_GATEWAY_BIN", ""),
+                os.path.isfile(os.environ.get("WB_GATEWAY_BIN", "")),
+                os.environ.get("WB_ANDROID_NATIVE_LIBRARY_DIR", "")))
             thread = threading.Thread(
                 target=_run_gateway, args=(gateway, args), name="wb-gateway", daemon=True)
             thread.start()
@@ -604,6 +609,13 @@ def start(project, data, port, lan, library_dir=None):
                     ready = True
                     break
                 time.sleep(0.05)
+            mgr = getattr(gateway, "_GATEWAY_MANAGER", None)
+            sup = getattr(gateway, "_HYBRID_SUPERVISOR", None)
+            _log_line("[container] ready=%s thread_alive=%s mgr=%s running=%s sup=%s" % (
+                ready, thread.is_alive(),
+                getattr(mgr, "state", None),
+                getattr(mgr, "running", None),
+                sup is not None))
             if not ready and thread.is_alive():
                 _log_line("[WARN] gateway did not become ready in time")
             _SERVER, _THREAD, _ARGS = _Listener(gateway, args), thread, args
