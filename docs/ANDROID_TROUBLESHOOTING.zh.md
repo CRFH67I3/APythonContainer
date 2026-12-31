@@ -172,7 +172,7 @@ git log --oneline -1 && git rev-list --left-right --count origin/main...HEAD   #
 # 判断「APK 是不是最新代码」要看这个，不是看 HEAD：
 git log -1 --format='%h %s' -- mobile/android/
 
-curl -s "https://api.github.com/repos/CRFH67I3/APythonContainer/actions/runs?per_page=3" \
+curl -s "https://api.github.com/repos/CRFH67I3/MobileGateway/actions/runs?per_page=3" \
   | python -c "import sys,json;[print(r['name'],r['head_sha'][:7],r['conclusion'],r['created_at']) for r in json.load(sys.stdin)['workflow_runs']]"
 ```
 

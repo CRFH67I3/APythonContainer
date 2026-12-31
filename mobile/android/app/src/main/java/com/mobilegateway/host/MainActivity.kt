@@ -1535,7 +1535,7 @@ class MainActivity : Activity() {
         private const val MENU_OPEN_BROWSER = 13
 
         /** 本容器的仓库地址（关于页展示；点它用浏览器打开）。 */
-        private const val REPO_URL = "https://github.com/CRFH67I3/APythonContainer"
+        private const val REPO_URL = "https://github.com/CRFH67I3/MobileGateway"
 
         /** 面板 `<input type="file">` 的选择器请求码。 */
         private const val REQUEST_FILE = 1003

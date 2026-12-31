@@ -190,7 +190,7 @@ class MenuSplitTests(unittest.TestCase):
     def test_about_shows_repo_url(self):
         # 关于页展示本仓库地址，且可点击（ClickableSpan 走 openUrl）。
         self.assertIn('name="about_repo"', self.strings)
-        self.assertIn('github.com/CRFH67I3/APythonContainer', self.main)
+        self.assertIn('github.com/CRFH67I3/MobileGateway', self.main)
         self.assertIn("withRepoLink", self.main)
         self.assertIn("ClickableSpan", self.main)
         self.assertIn("LinkMovementMethod", self.main)
