@@ -196,3 +196,163 @@ func TestLinuxClientPlatformRefreshHeaders(t *testing.T) {
 		t.Errorf("X-Requested-With=%q want XMLHttpRequest", got)
 	}
 }
+
+func TestLegacy279ClientPlatformCNDesktop(t *testing.T) {
+	t.Setenv("WB_CN_CLIENT_PLATFORM", "")
+	doc := diskCredential{UID: "u-cn-legacy", Realm: "cn", AccessToken: "tok-cn"}
+	opts := &diskAccountOptions{
+		Compat: true,
+		Upstream: diskUpstreamDeviceConfig{
+			ClientPlatform: "legacy_279",
+			DeviceToken:    "v3:must-not-be-sent",
+		},
+	}
+	realm, base, h, profile, ok := diskIdentity(doc, diskAccountDetails{Product: "workbuddy"}, opts)
+	if !ok || realm != "cn" {
+		t.Fatalf("diskIdentity failed for CN legacy_279 desktop: ok=%v realm=%q", ok, realm)
+	}
+	if profile != "legacy_279" {
+		t.Fatalf("profile=%q want legacy_279", profile)
+	}
+	if !strings.HasPrefix(base, "https://copilot.tencent.com") {
+		t.Fatalf("unexpected base=%q", base)
+	}
+	want := map[string]string{
+		"X-Client-Version": "5.11.3",
+		"X-IDE-Version":    "5.11.3",
+		"X-Domain":         "copilot.tencent.com",
+		"User-Agent":       "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
+	}
+	for k, v := range want {
+		if h[k] != v {
+			t.Errorf("%s=%q want %q", k, h[k], v)
+		}
+	}
+	for _, absent := range []string{"X-Device-Token", "X-Device-Token-Error", "X-Auth-Method", "X-Userinfo", "X-Feature-Module", "baggage", "x-stainless-lang"} {
+		if h[absent] != "" {
+			t.Errorf("%s should be absent in legacy_279 mode, got %q", absent, h[absent])
+		}
+	}
+	// Wire check: no extra_vars, no cache_retention, no gzip even if X-Client-Platform is linux.
+	h["X-Client-Platform"] = "linux"
+	plan, err := deepProtocol("chat", map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}}, "deepseek-v4.1-flash", "")
+	if err != nil {
+		t.Fatalf("deepProtocol failed: %v", err)
+	}
+	if err := prepareDeepWire(&plan, h, profile, "deepseek-v4.1-flash"); err != nil {
+		t.Fatalf("prepareDeepWire failed: %v", err)
+	}
+	if plan.Upstream.Encoding == "gzip" {
+		t.Fatalf("legacy_279 must not gzip outbound body")
+	}
+	if strings.Contains(string(plan.Upstream.Body), "extra_vars") || strings.Contains(string(plan.Upstream.Body), "cache_retention") {
+		t.Fatalf("legacy_279 must not inject extra_vars/cache_retention: %s", string(plan.Upstream.Body))
+	}
+	if plan.Upstream.Headers["X-B3-ParentSpanId"] != "" {
+		t.Fatalf("legacy_279 must not emit X-B3-ParentSpanId: %q", plan.Upstream.Headers["X-B3-ParentSpanId"])
+	}
+}
+
+func TestLegacy279ClientPlatformRefreshHeaders(t *testing.T) {
+	claimsRaw, _ := json.Marshal(map[string]any{
+		"sub": "u-cn-legacy",
+		"iss": "https://copilot.tencent.com/auth/realms/copilot",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	mockJWT := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." +
+		base64.RawURLEncoding.EncodeToString(claimsRaw) + ".sig"
+	var captured *http.Request
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		captured = r.Clone(r.Context())
+		body := `{"code":0,"data":{"accessToken":"` + mockJWT + `","refreshToken":"new-rt"}}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	a := refreshAccount{
+		UID:            "u-cn-legacy",
+		Realm:          "cn",
+		Product:        "workbuddy",
+		AccessToken:    "old-at",
+		RefreshToken:   "old-rt",
+		DeviceToken:    "v3:must-not-be-sent",
+		ClientPlatform: "legacy_279",
+	}
+	if _, _, _, err := exchangeRefresh(context.Background(), a, "", tr); err != nil {
+		t.Fatalf("exchangeRefresh failed: %v", err)
+	}
+	if captured.URL.Host != "copilot.tencent.com" {
+		t.Errorf("host=%q want copilot.tencent.com", captured.URL.Host)
+	}
+	if got := captured.Header.Get("X-Domain"); got != "copilot.tencent.com" {
+		t.Errorf("X-Domain=%q want copilot.tencent.com", got)
+	}
+	if got := captured.Header.Get("User-Agent"); got != "WorkBuddy/5.11.3" {
+		t.Errorf("User-Agent=%q want WorkBuddy/5.11.3", got)
+	}
+	if got := captured.Header.Get("X-Client-Version"); got != "5.11.3" {
+		t.Errorf("X-Client-Version=%q want 5.11.3", got)
+	}
+	if got := captured.Header.Get("X-Device-Token"); got != "" {
+		t.Errorf("X-Device-Token should be omitted on legacy_279 refresh, got %q", got)
+	}
+	if got := captured.Header.Get("X-B3-ParentSpanId"); got != "" {
+		t.Errorf("X-B3-ParentSpanId should be omitted on legacy_279 refresh, got %q", got)
+	}
+}
+
+func TestLinuxClientPlatformHarnessVersion2176(t *testing.T) {
+	plan, err := deepProtocol("chat", map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}}, "deepseek-v4.1-flash", "")
+	if err != nil {
+		t.Fatalf("deepProtocol failed: %v", err)
+	}
+	base := map[string]string{
+		"X-Client-Platform": "linux",
+		"X-Client-Version":  "5.11.8",
+		"User-Agent":        "WorkBuddy/5.11.8 WorkBuddy/5.11.8 CLI/2.176.0",
+	}
+	if err := prepareDeepWire(&plan, base, "", "deepseek-v4.1-flash"); err != nil {
+		t.Fatalf("prepareDeepWire failed: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(plan.Upstream.RawBody, &payload); err != nil {
+		t.Fatalf("unmarshal RawBody failed: %v", err)
+	}
+	ev, _ := payload["extra_vars"].(map[string]any)
+	hmRaw, _ := ev["harnessMetadata"].(string)
+	if !strings.Contains(hmRaw, `"harnessVersion":"2.176.0"`) {
+		t.Fatalf("expected harnessVersion 2.176.0 in Linux 5.11.8 body, got %s", hmRaw)
+	}
+}
+
+func TestDeviceTokenStrictGate(t *testing.T) {
+	t.Setenv("WB_CN_CLIENT_PLATFORM", "")
+	dir := t.TempDir()
+	cfg := diskUpstreamDeviceConfig{DeviceTokenStrict: true}
+
+	// Missing token blocks CN desktop.
+	if reason := diskDeviceTokenGateBlock(dir, cfg, "cn", "", "u-strict", "", "", "Bearer tok"); reason == "" {
+		t.Fatal("expected block for missing X-Device-Token")
+	}
+	// Exemptions: linux, legacy_279, intl, enterprise, static key, disabled flag.
+	if reason := diskDeviceTokenGateBlock(dir, diskUpstreamDeviceConfig{DeviceTokenStrict: false}, "cn", "", "u-strict", "", "", "Bearer tok"); reason != "" {
+		t.Fatalf("disabled gate must not block, got %q", reason)
+	}
+	if reason := diskDeviceTokenGateBlock(dir, diskUpstreamDeviceConfig{DeviceTokenStrict: true, ClientPlatform: "linux"}, "cn", "", "u-strict", "", "", "Bearer tok"); reason != "" {
+		t.Fatalf("linux must be exempt, got %q", reason)
+	}
+	if reason := diskDeviceTokenGateBlock(dir, diskUpstreamDeviceConfig{DeviceTokenStrict: true, ClientPlatform: "legacy_279"}, "cn", "", "u-strict", "", "", "Bearer tok"); reason != "" {
+		t.Fatalf("legacy_279 must be exempt, got %q", reason)
+	}
+	if reason := diskDeviceTokenGateBlock(dir, cfg, "intl", "", "u-strict", "", "", "Bearer tok"); reason != "" {
+		t.Fatalf("intl must be exempt, got %q", reason)
+	}
+	if reason := diskDeviceTokenGateBlock(dir, cfg, "cn", "", "u-strict", "", "ent-1", "Bearer tok"); reason != "" {
+		t.Fatalf("enterprise must be exempt, got %q", reason)
+	}
+	if reason := diskDeviceTokenGateBlock(dir, cfg, "cn", "", "u-strict", "", "", "Bearer ck_static"); reason != "" {
+		t.Fatalf("static key must be exempt, got %q", reason)
+	}
+}

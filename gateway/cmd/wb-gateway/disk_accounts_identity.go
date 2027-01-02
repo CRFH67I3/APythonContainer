@@ -189,9 +189,11 @@ func diskIdentity(doc diskCredential, info diskAccountDetails, opts *diskAccount
 		h["X-Tenant-Id"] = info.EnterpriseID
 	}
 	cnLinux := false
+	cnLegacy := false
 	switch info.Product {
 	case "", "workbuddy":
 		cnLinux = diskLinuxCNClient(opts.Upstream, realm, "")
+		cnLegacy = diskLegacy279CNClient(opts.Upstream, realm, "")
 		ver := identityVersion(opts, "desktop_intl", "5.13.4")
 		name := "workbuddy-ai"
 		cli := identityVersion(opts, "desktop_cli", "2.185.0")
@@ -202,6 +204,11 @@ func diskIdentity(doc diskCredential, info diskAccountDetails, opts *diskAccount
 				ver = identityVersion(opts, "desktop_cn", linuxClientVersionCN)
 				cli = identityVersion(opts, "desktop_cli", linuxCLIVersionCN)
 				platform = "linux"
+			} else if cnLegacy {
+				h["X-Domain"] = "copilot.tencent.com"
+				ver = identityVersion(opts, "desktop_cn", legacy279ClientVersionCN)
+				cli = identityVersion(opts, "desktop_cli", legacy279CLIVersionCN)
+				profile = "legacy_279"
 			} else {
 				ver = identityVersion(opts, "desktop_cn", "5.13.2")
 				cli = identityVersion(opts, "desktop_cli", "2.185.0")
@@ -214,13 +221,15 @@ func diskIdentity(doc diskCredential, info diskAccountDetails, opts *diskAccount
 		h["X-Client-Platform"], h["X-Client-Product"], h["X-Client-Version"] = platform, name, ver
 		h["User-Agent"] = "WorkBuddy/" + ver + " WorkBuddy/" + ver + " CLI/" + cli
 		h["X-Private-Data"] = "true"
-		compat := opts.Compat
-		if raw := strings.ToLower(strings.TrimSpace(os.Getenv("WB_DESKTOP_CHAT_COMPAT"))); raw != "" {
-			switch raw {
-			case "1", "true", "yes", "on":
-				compat = true
-			case "0", "false", "no", "off":
-				compat = false
+		compat := !cnLegacy && opts.Compat
+		if !cnLegacy {
+			if raw := strings.ToLower(strings.TrimSpace(os.Getenv("WB_DESKTOP_CHAT_COMPAT"))); raw != "" {
+				switch raw {
+				case "1", "true", "yes", "on":
+					compat = true
+				case "0", "false", "no", "off":
+					compat = false
+				}
 			}
 		}
 		if compat {
@@ -311,7 +320,10 @@ func diskIdentity(doc diskCredential, info diskAccountDetails, opts *diskAccount
 		h["Origin"], h["Referer"], h["Accept-Language"] = origin, origin+"/", lang
 		h["X-Requested-With"], h["X-CodeBuddy-Request"] = "XMLHttpRequest", "1"
 	}
-	if cnLinux {
+	if cnLegacy {
+		delete(h, "X-Device-Token")
+		delete(h, "X-Device-Token-Error")
+	} else if cnLinux {
 		delete(h, "X-Device-Token")
 		h["X-Device-Token-Error"] = linuxDeviceTokenError
 	} else {

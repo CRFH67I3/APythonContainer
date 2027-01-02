@@ -24,7 +24,7 @@ func prepareDeepWire(plan *nativePlan, base map[string]string, profile, model st
 	if profile == "vscode" {
 		msg = turn
 	}
-	var oldTurn, oldConv, ideVer string
+	var oldTurn, oldConv, ideVer, uaHdr, clientVerHdr string
 	for k, v := range base {
 		switch strings.ToLower(k) {
 		case "x-conversation-request-id":
@@ -33,6 +33,10 @@ func prepareDeepWire(plan *nativePlan, base map[string]string, profile, model st
 			oldConv = v
 		case "x-ide-version":
 			ideVer = strings.TrimSpace(v)
+		case "user-agent":
+			uaHdr = v
+		case "x-client-version":
+			clientVerHdr = strings.TrimSpace(v)
 		}
 	}
 	h := make(map[string]string, len(base)+2)
@@ -103,6 +107,8 @@ func prepareDeepWire(plan *nativePlan, base map[string]string, profile, model st
 			} else {
 				cliVer = "2.192.0"
 			}
+		} else if strings.Contains(uaHdr, "CLI/"+linuxCLIVersionCN) || clientVerHdr == linuxClientVersionCN {
+			cliVer = linuxCLIVersionCN
 		}
 		convForWin := newConv
 		if convForWin == "" {
@@ -119,7 +125,7 @@ func prepareDeepWire(plan *nativePlan, base map[string]string, profile, model st
 		u.Body = raw
 	}
 	u.RawBody = u.Body
-	if profile == "cli" || profile == "vscode" || profile == "desktop_compat" || u.Headers["X-Client-Platform"] == "linux" {
+	if profile == "cli" || profile == "vscode" || profile == "desktop_compat" || (profile != "legacy_279" && u.Headers["X-Client-Platform"] == "linux") {
 		gz, err := gzipBytes(u.Body)
 		if err != nil {
 			return err
@@ -270,6 +276,10 @@ func applyDeepTraceHeaders(h map[string]string, profile string) {
 		h["X-B3-ParentSpanId"] = parent
 		h["b3"] = trace + "-" + span + "-1-" + parent
 		delete(h, "traceparent")
+	case "legacy_279":
+		h["traceparent"] = "00-" + trace + "-" + span + "-01"
+		h["b3"] = trace + "-" + span + "-1"
+		delete(h, "X-B3-ParentSpanId")
 	case "cli", "desktop_compat":
 		parent := newChatID("", 8)
 		h["X-B3-ParentSpanId"] = parent
